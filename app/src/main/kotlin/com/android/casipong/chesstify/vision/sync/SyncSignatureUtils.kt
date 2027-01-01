@@ -350,7 +350,9 @@ internal object SyncSignatureUtils {
                     0L
                 }
                 val allowedGlareBits = move.to.bitboard or checkedKingBit
-                if (resOcc == detOcc && (mismatchBits and allowedGlareBits.inv()) == 0L) {
+                if (((resOcc xor detOcc) and checkedKingBit.inv()) == 0L &&
+                    (mismatchBits and allowedGlareBits.inv()) == 0L
+                ) {
                     if ((preOcc and move.to.bitboard) == 0L) {
                         binaryQuietExactMoves.add(move)
                     } else {

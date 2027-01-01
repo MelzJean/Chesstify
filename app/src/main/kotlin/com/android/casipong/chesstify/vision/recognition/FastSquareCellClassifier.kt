@@ -171,7 +171,7 @@ internal class FastSquareCellClassifier {
                     if (nx > maxFgCol) maxFgCol = nx
                 }
 
-                if (!isOverlayTint) {
+                if (!isOverlayTint || isRedGlow) {
                     val nextYpx = (nextRowOffset + x) * 4
                     val nextYLuma = (
                         77 * (rgbaBytes[nextYpx].toInt() and 0xFF) +

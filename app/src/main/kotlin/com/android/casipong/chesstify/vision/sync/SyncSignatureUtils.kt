@@ -53,8 +53,8 @@ internal object SyncSignatureUtils {
         } else {
             null
         }
-        if (detectedKind != null) {
-            candidates.firstOrNull { pieceTypeToKind(it.promotion.pieceType) == detectedKind }
+        if (detectedKind == PieceKind.KNIGHT) {
+            candidates.firstOrNull { it.promotion.pieceType == PieceType.KNIGHT }
                 ?.let { return it }
         }
         return candidates.firstOrNull { it.promotion.pieceType == PieceType.QUEEN } ?: candidates[0]

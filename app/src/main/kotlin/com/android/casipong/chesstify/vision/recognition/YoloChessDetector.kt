@@ -325,9 +325,7 @@ class YoloChessDetector(
         private const val INFERENCE_TIMEOUT_MS = 6_000L
         private const val INIT_TIMEOUT_MS = 10_000L
         private const val MAX_CONSECUTIVE_FAILURES_BEFORE_CPU_FALLBACK = 2
-        // Slight positive nice (+2) yields gently to UI RenderThread while staying inside the
-        // foreground cpuset (avoiding Android's 10%-quota background cpuset throttle).
-        private const val WORKER_PRIORITY = Process.THREAD_PRIORITY_DEFAULT + 2
+        private const val WORKER_PRIORITY = Process.THREAD_PRIORITY_DEFAULT
 
         private val workerLock = Any()
         private val inferenceLock = Any()

@@ -639,7 +639,6 @@ class BoardRecognitionPipeline(
                     delay(RECHECK_POLL_INTERVAL_MS)
                     if (!syncManager.hasPendingFastMismatch()) break
                     val now = SystemClock.elapsedRealtime()
-                    if (!syncManager.isFastPathFallbackDue(now)) continue
                     val spacing = if (attempt <= 1) MIN_RECHECK_INTERVAL_MS else (MIN_RECHECK_INTERVAL_MS * 2L)
                     if (now - lastAttemptAt < spacing) continue
                     lastAttemptAt = now
@@ -700,19 +699,22 @@ class BoardRecognitionPipeline(
         val currentSessionState = EngineSessionHolder.sessionState.value
         val currentSessionIsStart = currentSessionState.snapshot.fen.substringBefore(' ') ==
             LegalPositionValidator.STANDARD_START_FEN.substringBefore(' ')
+        val openingCampSide = orientationDetector.detectOpeningCampBottomSide(screenGrid)
         val bottomSide = when {
             EngineSessionHolder.isManualOrientationLocked ->
                 EngineSessionHolder.sessionState.value.orientation
-            // A fresh starting formation (or a session still parked on the starting position)
-            // means a new game: trust the color of the pieces on the lower board even if the
-            // previous game was synced with the opposite user side.
+            // A fresh starting formation, an unmistakable >=27-piece early-opening camp (such as
+            // starting a new game as Black after White already played 1. e4), or a session still
+            // parked on startpos means a new game: trust the lower-board camp orientation.
             isStartingFormation || currentSessionIsStart -> detectedBottomSide
+            openingCampSide != null -> openingCampSide
             syncManager.isSynced -> EngineSessionHolder.sessionState.value.orientation
             else -> detectedBottomSide
         }
         PerfLog.d(
             "ChesstifyPerf",
-            "emitClassification detectedBottomSide=$detectedBottomSide chosenBottomSide=$bottomSide isStartingForm=$isStartingFormation"
+            "emitClassification detectedBottomSide=$detectedBottomSide chosenBottomSide=$bottomSide " +
+                "openingCamp=${openingCampSide ?: "-"} isStartingForm=$isStartingFormation"
         )
         val canonicalBoard = orientationDetector.toCanonicalBoard(screenGrid, bottomSide)
         val canonicalHighlights = orientationDetector.toCanonicalHighlightMask(

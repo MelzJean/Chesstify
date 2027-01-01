@@ -55,6 +55,7 @@ class LiveGameSyncManager(
     private var opponentTurnSinceElapsedMs: Long = 0L
     private var fastPathFirstMismatchElapsedMs: Long = 0L
     private var lastMismatchScore: Int = 64
+    private var lastMismatchHighlightsShifted: Boolean = false
     private var failedSyncKey: String? = null
     private var failedSyncAtMs: Long = 0L
     private var lastMismatchLogElapsedMs: Long = 0L
@@ -81,7 +82,11 @@ class LiveGameSyncManager(
     }
 
     private fun fallbackThresholdForScore(mismatchScore: Int): Long = when {
-        mismatchScore == 63 -> SINGLE_SQUARE_DRAG_FALLBACK_MS
+        // 63/64 squares matching is either an active single-piece finger drag or a 1-square UI
+        // badge/glare artifact — never a settled legal chess move, so never stall in YOLO.
+        hasSyncedBoard && mismatchScore == 63 -> Long.MAX_VALUE
+        hasSyncedBoard && mismatchScore == 62 && !lastMismatchHighlightsShifted ->
+            QUIET_TWO_SQUARE_FALLBACK_MS
         hasSyncedBoard && mismatchScore < 60 && SpecialMoveFastMatcher.hasLegalPawnPromotion(trackedBoard) ->
             PROMOTION_PICKER_MODAL_WAIT_MS
         else -> FAST_PATH_MISMATCH_YOLO_FALLBACK_MS
@@ -122,6 +127,7 @@ class LiveGameSyncManager(
             }
             fastPathFirstMismatchElapsedMs = 0L
             lastMismatchScore = 64
+            lastMismatchHighlightsShifted = false
             unmatchedStableFrames = 0
             reconcileSessionHolderIfDrifted(bottomOrientation)
             return FastSyncResult(
@@ -145,6 +151,7 @@ class LiveGameSyncManager(
         if (detectedPieces >= trackedPieces + PROMOTION_PICKER_PIECE_SURGE) {
             fastPathFirstMismatchElapsedMs = 0L
             lastMismatchScore = 64
+            lastMismatchHighlightsShifted = false
             unmatchedStableFrames = 0
             return FastSyncResult(
                 outcome = FastOccupancyOutcome.MATCHED_OR_STATIC,
@@ -248,16 +255,19 @@ class LiveGameSyncManager(
         }
 
         val mismatchScore = SyncSignatureUtils.countSignatureMatches(trackedColorSignature, detectedColorSig)
-        if (SyncSignatureUtils.isSelectionOnlyPerturbation(
+        if ((mismatchScore == 63 && !hasAnyVacatedSquare(trackedColorSignature, detectedColorSig)) ||
+            SyncSignatureUtils.isSelectionOnlyPerturbation(
                 trackedColorSig = trackedColorSignature,
                 detectedColorSig = detectedColorSig,
                 previousHighlightMask = lockedHighlightMask,
                 currentHighlightMask = highlightMask
             )
         ) {
-            // Single-square piece tap/selection with zero destination arrival: never escalate to YOLO.
+            // Single-square color/badge/glare perturbation where zero tracked pieces vacated:
+            // never spin recheck loops or escalate to YOLO.
             fastPathFirstMismatchElapsedMs = 0L
             lastMismatchScore = 64
+            lastMismatchHighlightsShifted = false
             return FastSyncResult(
                 outcome = FastOccupancyOutcome.MATCHED_OR_STATIC,
                 canonicalSnapshot = EngineSessionHolder.sessionState.value.snapshot,
@@ -268,6 +278,9 @@ class LiveGameSyncManager(
         lastMismatchScore = mismatchScore
         if (fastPathFirstMismatchElapsedMs == 0L) {
             fastPathFirstMismatchElapsedMs = elapsedRealtimeMs
+            lastMismatchHighlightsShifted = highlightsShifted
+        } else if (highlightsShifted) {
+            lastMismatchHighlightsShifted = true
         }
         val elapsedMismatch = elapsedRealtimeMs - fastPathFirstMismatchElapsedMs
         if (elapsedRealtimeMs - lastMismatchLogElapsedMs >= 400L) {
@@ -450,14 +463,15 @@ class LiveGameSyncManager(
             }
 
             unmatchedStableFrames++
+            val isOpeningReset = isCanonicalOpeningCamp(snapshot.board)
             PerfLog.d(
                 PERF_TAG,
                 "yoloUnmatched n=$unmatchedStableFrames hl=$highlightsShifted " +
-                    "fen=${trackedBoard.fen.substringBefore(' ')}"
+                    "openingReset=$isOpeningReset fen=${trackedBoard.fen.substringBefore(' ')}"
             )
-            if (forceRecoverOnMismatch || unmatchedStableFrames >= AUTO_HEAL_UNMATCHED_FRAMES) {
+            if (forceRecoverOnMismatch || isOpeningReset || unmatchedStableFrames >= AUTO_HEAL_UNMATCHED_FRAMES) {
                 val recoverStart = SystemClock.elapsedRealtime()
-                val userSide = resolvePreferredUserSide(bottomOrientation)
+                val userSide = resolvePreferredUserSide(bottomOrientation, isOpeningReset)
                 if (trySyncNonSequentialBoard(
                         detectedPlacement = detectedPlacement,
                         boardMatrix = snapshot.board,
@@ -499,6 +513,7 @@ class LiveGameSyncManager(
         opponentTurnSinceElapsedMs = 0L
         fastPathFirstMismatchElapsedMs = 0L
         lastMismatchScore = 64
+        lastMismatchHighlightsShifted = false
         failedSyncKey = null
         failedSyncAtMs = 0L
         clearAmendmentHistory()
@@ -513,7 +528,10 @@ class LiveGameSyncManager(
         latestSnapshot = target
         val detectedPlacement = target.fen.substringBefore(' ')
         val detectedColorSig = SyncSignatureUtils.buildColorSignature(target.board)
-        val userBottomSide = resolvePreferredUserSide(target.sideToMove)
+        val userBottomSide = resolvePreferredUserSide(
+            target.sideToMove,
+            isCanonicalOpeningCamp(target.board)
+        )
         val synced = if (detectedColorSig == STARTING_COLOR_SIG || detectedPlacement == STARTING_PLACEMENT) {
             syncStartingPosition(
                 bottomOrientation = userBottomSide,
@@ -560,6 +578,7 @@ class LiveGameSyncManager(
         opponentTurnSinceElapsedMs = 0L
         fastPathFirstMismatchElapsedMs = 0L
         lastMismatchScore = 64
+        lastMismatchHighlightsShifted = false
         failedSyncKey = null
         failedSyncAtMs = 0L
         clearAmendmentHistory()
@@ -579,6 +598,7 @@ class LiveGameSyncManager(
         opponentTurnSinceElapsedMs = 0L
         fastPathFirstMismatchElapsedMs = 0L
         lastMismatchScore = 64
+        lastMismatchHighlightsShifted = false
         clearAmendmentHistory()
         EngineSessionHolder.setSyncStatus(if (hasSyncedBoard) SyncStatus.PAUSED else SyncStatus.IDLE)
     }
@@ -697,11 +717,15 @@ class LiveGameSyncManager(
         return true
     }
 
-    private fun resolvePreferredUserSide(detectedBottomSide: PlayerSide): PlayerSide {
+    private fun resolvePreferredUserSide(
+        detectedBottomSide: PlayerSide,
+        isOpeningResetCandidate: Boolean = false
+    ): PlayerSide {
         val sessionState = EngineSessionHolder.sessionState.value
         return when {
             EngineSessionHolder.isManualOrientationLocked -> sessionState.orientation
             EngineSessionHolder.isManualUserSideLocked -> sessionState.userSide
+            isOpeningResetCandidate -> detectedBottomSide
             // A new starting position means the user may now be playing the opposite color.
             trackedBoard.fen.substringBefore(' ') ==
                 LegalPositionValidator.STANDARD_START_FEN.substringBefore(' ') -> detectedBottomSide
@@ -738,6 +762,7 @@ class LiveGameSyncManager(
         opponentTurnSinceElapsedMs = 0L
         fastPathFirstMismatchElapsedMs = 0L
         lastMismatchScore = 64
+        lastMismatchHighlightsShifted = false
         clearAmendmentHistory()
         updateTurnClock(elapsedRealtimeMs)
         EngineSessionHolder.syncFromVision(
@@ -829,7 +854,8 @@ class LiveGameSyncManager(
         timestampMs: Long = System.currentTimeMillis(),
         elapsedRealtimeMs: Long = SystemClock.elapsedRealtime()
     ): Boolean {
-        val resolvedPreferredTurn = resolvePreferredUserSide(preferredTurn)
+        val isOpeningReset = isCanonicalOpeningCamp(boardMatrix)
+        val resolvedPreferredTurn = resolvePreferredUserSide(preferredTurn, isOpeningReset)
         val syncKey = "$detectedPlacement|${bottomOrientation.fenToken}|${resolvedPreferredTurn.fenToken}"
         if (failedSyncKey == syncKey &&
             timestampMs > 0L &&
@@ -838,12 +864,16 @@ class LiveGameSyncManager(
             return false
         }
 
+        // Prevent mid-game / endgame resyncs from attempting 180-degree flips when roaming Kings
+        // cross into the opponent's half, while still allowing flips on cold start or new games.
+        val allowFlip = !EngineSessionHolder.isManualOrientationLocked &&
+            (!hasSyncedBoard || isOpeningReset)
         val resolved = NonSequentialSyncHelper.resolveBoard(
             boardMatrix = boardMatrix,
             bottomOrientation = bottomOrientation,
             preferredTurn = resolvedPreferredTurn,
             pieceClassifier = pieceClassifier,
-            allowOrientationFlip = !EngineSessionHolder.isManualOrientationLocked
+            allowOrientationFlip = allowFlip
         )
         if (resolved == null) {
             failedSyncKey = syncKey
@@ -851,6 +881,7 @@ class LiveGameSyncManager(
             return false
         }
 
+        var isNewOpeningTransition = false
         if (hasSyncedBoard) {
             val trackedPlacement = trackedBoard.fen.substringBefore(' ')
             val resolvedPlacement = resolved.valid.normalizedFen.substringBefore(' ')
@@ -860,8 +891,14 @@ class LiveGameSyncManager(
             )
             val resolvedPieceCount = countPlacementPieces(resolvedPlacement)
             val pieceCountDelta = kotlin.math.abs(trackedPieceCount - resolvedPieceCount)
-            val plausible = squareDiffs <= MAX_PLAUSIBLE_RESYNC_SQUARE_DIFFS &&
-                pieceCountDelta <= MAX_PLAUSIBLE_RESYNC_PIECE_DELTA
+            isNewOpeningTransition = isOpeningReset &&
+                resolvedPieceCount >= MIN_OPENING_RESET_PIECES &&
+                (resolved.resolvedOrientation != EngineSessionHolder.sessionState.value.orientation ||
+                    resolvedPieceCount > trackedPieceCount + 2 ||
+                    squareDiffs > MAX_PLAUSIBLE_RESYNC_SQUARE_DIFFS)
+            val plausible = isNewOpeningTransition ||
+                (squareDiffs <= MAX_PLAUSIBLE_RESYNC_SQUARE_DIFFS &&
+                    pieceCountDelta <= MAX_PLAUSIBLE_RESYNC_PIECE_DELTA)
             if (!plausible) {
                 PerfLog.d(
                     PERF_TAG,
@@ -875,17 +912,26 @@ class LiveGameSyncManager(
             PerfLog.d(
                 PERF_TAG,
                 "acceptSync diffs=$squareDiffs pieceDelta=$pieceCountDelta " +
-                    "tracked=$trackedPlacement resolved=$resolvedPlacement"
+                    "openingReset=$isNewOpeningTransition tracked=$trackedPlacement resolved=$resolvedPlacement"
             )
         }
 
         failedSyncKey = null
         failedSyncAtMs = 0L
+        if (isNewOpeningTransition) {
+            if (!EngineSessionHolder.isManualOrientationLocked && confirmedLiveMoves > 0) {
+                EngineSessionHolder.clearManualLocks()
+            }
+            // Unlock EngineSessionHolder's previous-game sideLocked check so syncFromVision
+            // adopts the new game's userSide/orientation (e.g. Black after White played 1. e4).
+            EngineSessionHolder.setSyncStatus(SyncStatus.SEARCHING)
+        }
         confirmedLiveMoves = 0
-        if (hasSyncedBoard && resolved.valid.normalizedFen == trackedBoard.fen) {
+        if (!isNewOpeningTransition && hasSyncedBoard && resolved.valid.normalizedFen == trackedBoard.fen) {
             unmatchedStableFrames = 0
             fastPathFirstMismatchElapsedMs = 0L
             lastMismatchScore = 64
+            lastMismatchHighlightsShifted = false
             lockedHighlightMask = highlightMask
             EngineSessionHolder.updateOrientationFromVision(resolved.resolvedOrientation)
             EngineSessionHolder.setSyncStatus(SyncStatus.SYNCED)
@@ -898,7 +944,8 @@ class LiveGameSyncManager(
             lastMoveUci = null,
             highlightMask = highlightMask,
             elapsedRealtimeMs = elapsedRealtimeMs,
-            parentFenForAmend = null
+            parentFenForAmend = null,
+            isOpeningReset = isOpeningReset
         )
         return true
     }
@@ -910,7 +957,8 @@ class LiveGameSyncManager(
         lastMoveUci: String?,
         highlightMask: String,
         elapsedRealtimeMs: Long,
-        parentFenForAmend: String?
+        parentFenForAmend: String?,
+        isOpeningReset: Boolean = false
     ) {
         trackedBoard = board
         hasSyncedBoard = true
@@ -919,6 +967,7 @@ class LiveGameSyncManager(
         opponentTurnSinceElapsedMs = 0L
         fastPathFirstMismatchElapsedMs = 0L
         lastMismatchScore = 64
+        lastMismatchHighlightsShifted = false
         if (parentFenForAmend != null && lastMoveUci != null) {
             parentFenBeforeLastLiveMove = parentFenForAmend
             this.lastLiveMoveUci = lastMoveUci
@@ -933,9 +982,37 @@ class LiveGameSyncManager(
         )
         EngineSessionHolder.syncFromVision(
             snapshot = valid.snapshot,
-            orientation = resolvePreferredUserSide(bottomOrientation),
+            orientation = resolvePreferredUserSide(bottomOrientation, isOpeningReset),
             lastMoveUci = lastMoveUci
         )
+    }
+
+    private fun hasAnyVacatedSquare(trackedSig: String, detectedSig: String): Boolean {
+        val len = minOf(trackedSig.length, detectedSig.length)
+        for (i in 0 until len) {
+            if (trackedSig[i] != '.' && detectedSig[i] == '.') return true
+        }
+        return false
+    }
+
+    private fun isCanonicalOpeningCamp(boardMatrix: List<List<ChessPiece?>>): Boolean {
+        if (boardMatrix.size != 8) return false
+        var totalPieces = 0
+        var blackHomePieces = 0
+        var whiteHomePieces = 0
+        for (row in 0..7) {
+            val rank = boardMatrix[row]
+            if (rank.size != 8) return false
+            for (col in 0..7) {
+                val piece = rank[col] ?: continue
+                totalPieces++
+                if (row <= 1 && piece.side == PlayerSide.BLACK) blackHomePieces++
+                if (row >= 6 && piece.side == PlayerSide.WHITE) whiteHomePieces++
+            }
+        }
+        return totalPieces >= MIN_OPENING_RESET_PIECES &&
+            blackHomePieces >= MIN_OPENING_HOME_CAMP_PIECES &&
+            whiteHomePieces >= MIN_OPENING_HOME_CAMP_PIECES
     }
 
     private fun countPlacementDiffs(a: String, b: String): Int {
@@ -983,13 +1060,15 @@ class LiveGameSyncManager(
         private const val MIN_HIGHLIGHT_FUZZY_SQUARES = 60
         private const val MIN_FUZZY_MARGIN_SQUARES = 2
         private const val CASTLING_TRANSITION_MAX_HOLD_MS = 110L
-        private const val FAST_PATH_MISMATCH_YOLO_FALLBACK_MS = 200L
-        private const val SINGLE_SQUARE_DRAG_FALLBACK_MS = 220L
+        private const val FAST_PATH_MISMATCH_YOLO_FALLBACK_MS = 260L
+        private const val QUIET_TWO_SQUARE_FALLBACK_MS = 1_200L
         private const val PROMOTION_PICKER_MODAL_WAIT_MS = 2_400L
         private const val SLIDE_AMEND_WINDOW_MS = 450L
         private const val FAILED_SYNC_RETRY_COOLDOWN_MS = 400L
         private const val MAX_PLAUSIBLE_RESYNC_SQUARE_DIFFS = 16
         private const val MAX_PLAUSIBLE_RESYNC_PIECE_DELTA = 3
+        private const val MIN_OPENING_RESET_PIECES = 27
+        private const val MIN_OPENING_HOME_CAMP_PIECES = 12
         private val STARTING_PLACEMENT =
             LegalPositionValidator.STANDARD_START_FEN.substringBefore(' ')
         private const val STARTING_COLOR_SIG =

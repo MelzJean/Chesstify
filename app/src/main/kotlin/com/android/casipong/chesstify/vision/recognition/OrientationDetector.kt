@@ -246,11 +246,41 @@ class OrientationDetector {
         return sb.toString()
     }
 
+    /**
+     * Detects an unmistakable early-opening home camp (`>= 27` pieces on the board with strong
+     * opposite-color rank camps on `0..1` vs `6..7`), such as starting a new game as Black after
+     * White has already played `1. e4` or `1. d4`.
+     */
+    fun detectOpeningCampBottomSide(screenGrid: List<List<ChessPiece?>>): PlayerSide? {
+        var totalPieces = 0
+        var topWhite = 0
+        var topBlack = 0
+        var bottomWhite = 0
+        var bottomBlack = 0
+        for (row in 0..7) {
+            for (col in 0..7) {
+                val piece = screenGrid.getOrNull(row)?.getOrNull(col) ?: continue
+                totalPieces++
+                if (row <= 1) {
+                    if (piece.side == PlayerSide.WHITE) topWhite++ else topBlack++
+                } else if (row >= 6) {
+                    if (piece.side == PlayerSide.WHITE) bottomWhite++ else bottomBlack++
+                }
+            }
+        }
+        if (totalPieces < MIN_OPENING_CAMP_PIECES) return null
+        val whiteBottomCampScore = (bottomWhite - bottomBlack) + (topBlack - topWhite)
+        if (abs(whiteBottomCampScore) < MIN_OPENING_CAMP_SCORE) return null
+        return if (whiteBottomCampScore > 0) PlayerSide.WHITE else PlayerSide.BLACK
+    }
+
     companion object {
         private const val MIN_TOP_BOTTOM_LUMA_GAP = 16f
         private const val MIN_RANK_BAND_PIECES = 4
         private const val MIN_CONFIDENT_CAMP_PIECES = 14
         private const val MIN_POPULATED_BOARD_PIECES = 18
+        private const val MIN_OPENING_CAMP_PIECES = 27
+        private const val MIN_OPENING_CAMP_SCORE = 16
         private val LOWER_BAND_WEIGHTS = floatArrayOf(3.0f, 2.5f, 1.0f, 0.4f)
         private const val MIN_LOWER_BAND_WEIGHT = 4f
         private const val MIN_LOWER_DOMINANCE = 0.62f

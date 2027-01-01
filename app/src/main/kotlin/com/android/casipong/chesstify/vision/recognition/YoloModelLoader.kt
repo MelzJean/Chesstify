@@ -3,6 +3,7 @@ package com.android.casipong.chesstify.vision.recognition
 import android.content.Context
 import android.os.Process
 import android.util.Log
+import com.android.casipong.chesstify.core.diagnostics.PerfLog
 import com.android.casipong.chesstify.core.model.ChessPiece
 import org.json.JSONObject
 import org.tensorflow.lite.Interpreter
@@ -32,15 +33,17 @@ internal data class LoadedYoloSession(
 
 /**
  * Loads `assets/chess_detector.tflite`, parses Ultralytics embedded ZIP class metadata,
- * configures XNNPACK FP16-enabled CPU execution, and probes dynamic `416x416` input resizing.
+ * prefers direct FP16 GPU delegation, and falls back directly to multi-thread XNNPACK FP16
+ * (skipping Android's slow `nnapi-reference` software fallback).
  */
 internal object YoloModelLoader {
 
     private const val TAG = "YoloModelLoader"
+    private const val PERF_TAG = "ChesstifyPerf"
     private const val MODEL_ASSET_NAME = "chess_detector.tflite"
-    private const val MAX_INFERENCE_THREADS = 4
+    private const val MAX_INFERENCE_THREADS = 6
     private const val REDUCED_INPUT_SIZE = 416
-    private const val WORKER_THREAD_PRIORITY = Process.THREAD_PRIORITY_DEFAULT + 2
+    private const val WORKER_THREAD_PRIORITY = Process.THREAD_PRIORITY_DEFAULT
 
     val defaultClassToPiece: Map<Int, ChessPiece> = mapOf(
         1 to ChessPiece.WHITE_KING,
@@ -72,11 +75,6 @@ internal object YoloModelLoader {
             val first = createBestEffortInterpreter(modelBuffer, allowAccelerators) ?: return null
             tflite = first.interpreter
             delegate = first.delegate
-            // Never call resizeInput() on GPU/NNAPI delegates: static Ultralytics exports have fixed
-            // [1, 640, 640, 3] shapes, and resizing an accelerated interpreter forces a second 50 MB
-            // GPU graph compilation + ~400 MB transient native memory spike on cold start.
-            // When running on CPU XNNPACK (including automatic fallback when GPU/NNAPI is absent),
-            // probe dynamic 416x416 resizing for ~2.37x faster CPU inference.
             val canProbeDynamicCpuResize = first.isCpuXnnpack &&
                 hasDynamicInputSignature(tflite!!)
             val reducedSize = if (canProbeDynamicCpuResize) {
@@ -179,45 +177,36 @@ internal object YoloModelLoader {
         val isCpuXnnpack: Boolean
     )
 
-    @Suppress("DEPRECATION")
     private fun createBestEffortInterpreter(
         modelBuffer: ByteBuffer,
         allowAccelerators: Boolean
     ): CreatedInterpreter? {
-        val threadCount = (Runtime.getRuntime().availableProcessors() / 2)
-            .coerceIn(2, MAX_INFERENCE_THREADS)
+        val cores = Runtime.getRuntime().availableProcessors()
+        val threadCount = (cores - 2).coerceIn(2, MAX_INFERENCE_THREADS)
 
         if (allowAccelerators) {
-            // GPU delegate first when compatible.
+            // Attempt GPU delegate directly even when TFLite 2.16's static CompatibilityList omits
+            // newer Adreno/Mali GPUs. GpuDelegate() enables FP16 precision loss by default; if the
+            // device driver rejects delegation, close the delegate and fall straight to XNNPACK
+            // (never NNAPI, whose software fallback takes 3-5.6s on 640x640 YOLOv8).
+            var candidateGpu: GpuDelegate? = null
             try {
-                val compat = CompatibilityList()
-                if (compat.isDelegateSupportedOnThisDevice) {
-                    val gpuDelegate = GpuDelegate()
-                    val gpuOptions = Interpreter.Options().apply {
-                        addDelegate(gpuDelegate)
-                        setAllowFp16PrecisionForFp32(true)
-                    }
-                    val interpreter = Interpreter(modelBuffer.duplicate(), gpuOptions)
-                    Log.i(TAG, "YOLOv8 TFLite interpreter initialized with GPU delegate")
-                    return CreatedInterpreter(interpreter, gpuDelegate, isCpuXnnpack = false)
-                }
-                Log.i(TAG, "GPU delegate not compatible; trying NNAPI/XNNPACK")
-            } catch (t: Throwable) {
-                Log.i(TAG, "GPU delegate unavailable for YOLOv8; falling back", t)
-            }
-
-            // NNAPI: can use on-device accelerators when available.
-            try {
-                val nnapiOptions = Interpreter.Options().apply {
-                    setNumThreads(threadCount)
-                    setUseNNAPI(true)
+                val compatListed = runCatching {
+                    CompatibilityList().isDelegateSupportedOnThisDevice
+                }.getOrDefault(false)
+                candidateGpu = GpuDelegate()
+                val gpuOptions = Interpreter.Options().apply {
+                    addDelegate(candidateGpu)
                     setAllowFp16PrecisionForFp32(true)
                 }
-                val nnapiInterpreter = Interpreter(modelBuffer.duplicate(), nnapiOptions)
-                Log.i(TAG, "YOLOv8 TFLite interpreter initialized with NNAPI")
-                return CreatedInterpreter(nnapiInterpreter, null, isCpuXnnpack = false)
+                val interpreter = Interpreter(modelBuffer.duplicate(), gpuOptions)
+                Log.i(TAG, "YOLOv8 TFLite interpreter initialized with GPU delegate (compatListed=$compatListed)")
+                PerfLog.d(PERF_TAG, "yoloInit backend=GPU compatListed=$compatListed")
+                return CreatedInterpreter(interpreter, candidateGpu, isCpuXnnpack = false)
             } catch (t: Throwable) {
-                Log.i(TAG, "NNAPI unavailable for YOLOv8; falling back to CPU XNNPACK", t)
+                runCatching { candidateGpu?.close() }
+                Log.i(TAG, "GPU delegate unavailable for YOLOv8; falling back to XNNPACK", t)
+                PerfLog.d(PERF_TAG, "yoloInit gpuFallback=${t::class.java.simpleName}")
             }
         }
 
@@ -227,8 +216,10 @@ internal object YoloModelLoader {
                 setUseXNNPACK(true)
                 setAllowFp16PrecisionForFp32(true)
             }
+            val interpreter = Interpreter(modelBuffer.duplicate(), options)
+            PerfLog.d(PERF_TAG, "yoloInit backend=XNNPACK threads=$threadCount cores=$cores")
             CreatedInterpreter(
-                interpreter = Interpreter(modelBuffer.duplicate(), options),
+                interpreter = interpreter,
                 delegate = null,
                 isCpuXnnpack = true
             )

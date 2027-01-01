@@ -1,0 +1,105 @@
+package com.android.casipong.chesstify.vision.recognition
+
+import com.android.casipong.chesstify.vision.capture.CapturedFrame
+
+/**
+ * Prevents back-to-back multi-second YOLOv8 CPU burn and thermal throttling when no chessboard is
+ * visible on screen, while immediately waking on major scene transitions, fast-path mismatches,
+ * or checkerboard hits.
+ */
+internal class YoloScanGate {
+
+    @Volatile
+    private var lastYoloFinishedAtMs = 0L
+
+    @Volatile
+    private var lastYoloAdvancedBoard = false
+
+    @Volatile
+    private var consecutiveUnsyncedMisses = 0
+
+    fun reset() {
+        lastYoloFinishedAtMs = 0L
+        lastYoloAdvancedBoard = false
+        consecutiveUnsyncedMisses = 0
+    }
+
+    fun shouldRunYolo(
+        nowMs: Long,
+        frame: CapturedFrame,
+        isSynced: Boolean,
+        forceImmediateSync: Boolean,
+        urgentRecovery: Boolean = false,
+        hasCheckerboardCandidate: () -> Boolean
+    ): Boolean {
+        if (forceImmediateSync) return true
+
+        val elapsedSinceLast = nowMs - lastYoloFinishedAtMs
+        if (urgentRecovery) {
+            return elapsedSinceLast >= URGENT_RECOVERY_MIN_COOLDOWN_MS
+        }
+
+        if (isSynced) {
+            val cooldown = if (lastYoloAdvancedBoard) {
+                SYNCED_COOLDOWN_AFTER_APPLY_MS
+            } else {
+                SYNCED_COOLDOWN_AFTER_MISS_MS
+            }
+            return elapsedSinceLast >= cooldown
+        }
+
+        // Unsynced searching mode: reset backoff immediately on major app/screen transitions.
+        if (frame.deltaScore >= MAJOR_SCENE_CHANGE_DELTA) {
+            consecutiveUnsyncedMisses = 0
+            return true
+        }
+
+        if (consecutiveUnsyncedMisses == 0) {
+            return true
+        }
+
+        val missBackoffMs = when (consecutiveUnsyncedMisses) {
+            1 -> UNSYNCED_MISS_1_BACKOFF_MS
+            2 -> UNSYNCED_MISS_2_BACKOFF_MS
+            else -> UNSYNCED_MISS_MAX_BACKOFF_MS
+        }
+
+        if (elapsedSinceLast >= missBackoffMs) {
+            return true
+        }
+
+        // Below CHECKERBOARD_PRESENT_RETRY_MS, neither branch can pass — skip the expensive
+        // full-screen comb search completely.
+        if (elapsedSinceLast < CHECKERBOARD_PRESENT_RETRY_MS) {
+            return false
+        }
+
+        return hasCheckerboardCandidate()
+    }
+
+    fun recordOutcome(
+        finishedAtMs: Long,
+        yoloSucceeded: Boolean,
+        advancedBoard: Boolean,
+        isSyncedNow: Boolean
+    ) {
+        lastYoloFinishedAtMs = finishedAtMs
+        lastYoloAdvancedBoard = advancedBoard
+        if (yoloSucceeded || isSyncedNow) {
+            consecutiveUnsyncedMisses = 0
+        } else {
+            consecutiveUnsyncedMisses = (consecutiveUnsyncedMisses + 1).coerceAtMost(10)
+        }
+    }
+
+    companion object {
+        private const val URGENT_RECOVERY_MIN_COOLDOWN_MS = 180L
+        private const val SYNCED_COOLDOWN_AFTER_APPLY_MS = 280L
+        private const val SYNCED_COOLDOWN_AFTER_MISS_MS = 950L
+        private const val CHECKERBOARD_PRESENT_RETRY_MS = 850L
+        private const val UNSYNCED_MISS_1_BACKOFF_MS = 1_800L
+        private const val UNSYNCED_MISS_2_BACKOFF_MS = 3_600L
+        private const val UNSYNCED_MISS_MAX_BACKOFF_MS = 4_000L
+        private const val MAJOR_SCENE_CHANGE_DELTA = 0.12f
+    }
+}

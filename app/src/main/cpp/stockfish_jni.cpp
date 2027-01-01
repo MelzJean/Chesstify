@@ -248,6 +248,7 @@ Java_com_android_casipong_chesstify_engine_StockfishNativeBridge_nativeReadLine(
         return nullptr;
     }
 
+    constexpr size_t kMaxLineLength = 64 * 1024;
     std::string line;
     line.reserve(256);
 
@@ -273,6 +274,9 @@ Java_com_android_casipong_chesstify_engine_StockfishNativeBridge_nativeReadLine(
             break;
         }
         if (ch != '\r') {
+            if (line.size() >= kMaxLineLength) {
+                break;
+            }
             line.push_back(ch);
         }
     }

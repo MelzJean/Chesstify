@@ -30,6 +30,7 @@ internal class YoloScanGate {
         isSynced: Boolean,
         forceImmediateSync: Boolean,
         urgentRecovery: Boolean = false,
+        hasActiveMismatch: Boolean = false,
         hasCheckerboardCandidate: () -> Boolean
     ): Boolean {
         if (forceImmediateSync) return true
@@ -40,7 +41,7 @@ internal class YoloScanGate {
         }
 
         if (isSynced) {
-            val cooldown = if (lastYoloAdvancedBoard) {
+            val cooldown = if (lastYoloAdvancedBoard || hasActiveMismatch) {
                 SYNCED_COOLDOWN_AFTER_APPLY_MS
             } else {
                 SYNCED_COOLDOWN_AFTER_MISS_MS

@@ -462,6 +462,7 @@ class BoardRecognitionPipeline(
                     isSynced = syncManager.isSynced,
                     forceImmediateSync = forceImmediateSync,
                     urgentRecovery = forceRecoverAfterFastMismatch,
+                    hasActiveMismatch = syncManager.hasPendingFastMismatch(),
                     hasCheckerboardCandidate = {
                         if (forceImmediateSync || syncManager.isSynced) {
                             true

@@ -668,10 +668,10 @@ class UciEngineController {
         private const val BALANCED_CONTEMPT = 18
         private const val ATTACKER_CONTEMPT = 65
 
-        private const val MIN_PREVIEW_ARROW_DEPTH = 6
+        private const val MIN_PREVIEW_ARROW_DEPTH = 4
         private const val MEDIUM_PREVIEW_ARROW_DEPTH = 8
         private const val DEEP_PREVIEW_ARROW_DEPTH = 10
-        private const val MAX_FIRST_ARROW_WAIT_MS = 175L
+        private const val MAX_FIRST_ARROW_WAIT_MS = 90L
         private const val FORCED_CHECK_FIRST_ARROW_WAIT_MS = 115L
         private const val FORCED_SINGLE_MOVE_MS = 180
         private const val FORCED_MATE_STOP_MIN_DEPTH = 12

@@ -32,3 +32,4 @@ androidx-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-man
 chesslib = { group = "com.github.bhlangonijr", name = "chesslib", version.ref = "chesslib" }
 tensorflow-lite = { group = "org.tensorflow", name = "tensorflow-lite", version.ref = "tensorflowLite" }
 tensorflow-lite-gpu = { group = "org.tensorflow", name = "tensorflow-lite-gpu", version.ref = "tensorflowLite" }
+tensorflow-lite-gpu-api = { group = "org.tensorflow", name = "tensorflow-lite-gpu-api", version.ref = "tensorflowLite" }

@@ -335,7 +335,9 @@ class BoardRecognitionPipeline(
                 overlayMask = overlayMask
             )
             if (fast != null) {
+                val promotionRankChanged = (fast.changedSquaresMask and PROMOTION_RANK_MASK) != 0L
                 val promotionMatrix = if (syncManager.hasLegalPromotionNow &&
+                    promotionRankChanged &&
                     fast.colorSignature != syncManager.currentTrackedColorSignature
                 ) {
                     val crops = gridSlicer.slice(
@@ -813,5 +815,6 @@ class BoardRecognitionPipeline(
         private const val RECHECK_POLL_INTERVAL_MS = 30L
         private const val MIN_RECHECK_INTERVAL_MS = 80L
         private const val MAX_RECHECK_WINDOW_MS = 5_000L
+        private const val PROMOTION_RANK_MASK = 0xFFL or (0xFFL shl 56)
     }
 }

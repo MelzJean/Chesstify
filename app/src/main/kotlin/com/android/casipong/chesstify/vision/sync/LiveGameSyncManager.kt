@@ -233,6 +233,7 @@ class LiveGameSyncManager(
                 detectedColorSig = detectedColorSig,
                 detectedMatrix = detectedMatrix,
                 bottomOrientation = bottomOrientation,
+                minFuzzySquares = minFuzzy,
                 previousHighlightMask = lockedHighlightMask,
                 currentHighlightMask = highlightMask,
                 elapsedRealtimeMs = elapsedRealtimeMs,
@@ -664,6 +665,7 @@ class LiveGameSyncManager(
         detectedColorSig: String,
         detectedMatrix: List<List<ChessPiece?>>,
         bottomOrientation: PlayerSide,
+        minFuzzySquares: Int = MIN_FUZZY_MATCH_SQUARES,
         previousHighlightMask: String = "",
         currentHighlightMask: String,
         elapsedRealtimeMs: Long,
@@ -673,7 +675,7 @@ class LiveGameSyncManager(
             trackedBoard = trackedBoard,
             detectedColorSig = detectedColorSig,
             detectedMatrix = detectedMatrix,
-            minFuzzySquares = MIN_FUZZY_MATCH_SQUARES,
+            minFuzzySquares = minFuzzySquares,
             previousHighlightMask = previousHighlightMask,
             currentHighlightMask = currentHighlightMask
         ) ?: return false

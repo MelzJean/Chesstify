@@ -93,10 +93,10 @@ internal class YoloScanGate {
     }
 
     companion object {
-        private const val URGENT_RECOVERY_MIN_COOLDOWN_MS = 180L
-        private const val SYNCED_COOLDOWN_AFTER_APPLY_MS = 280L
-        private const val SYNCED_COOLDOWN_AFTER_MISS_MS = 950L
-        private const val CHECKERBOARD_PRESENT_RETRY_MS = 850L
+        private const val URGENT_RECOVERY_MIN_COOLDOWN_MS = 40L
+        private const val SYNCED_COOLDOWN_AFTER_APPLY_MS = 120L
+        private const val SYNCED_COOLDOWN_AFTER_MISS_MS = 350L
+        private const val CHECKERBOARD_PRESENT_RETRY_MS = 650L
         private const val UNSYNCED_MISS_1_BACKOFF_MS = 1_800L
         private const val UNSYNCED_MISS_2_BACKOFF_MS = 3_600L
         private const val UNSYNCED_MISS_MAX_BACKOFF_MS = 4_000L

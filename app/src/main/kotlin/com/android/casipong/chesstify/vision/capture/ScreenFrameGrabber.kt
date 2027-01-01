@@ -415,7 +415,11 @@ class ScreenFrameGrabber(
                 isSynced = isSyncLocked,
                 syncedHeartbeatIntervalMs = HEARTBEAT_SYNCED_SAFETY_MS
             )
-            val blank = if (delta.changed && !delta.isHeartbeat) isLikelyBlankFrame(rgbaBytes) else false
+            val blank = if (delta.changed && !delta.isHeartbeat && !isSyncLocked) {
+                isLikelyBlankFrame(rgbaBytes)
+            } else {
+                false
+            }
             InPlaceEvalSummary(delta, width, height, blank)
         } ?: run {
             if (!isSyncLocked) scheduleSettleCheck(handler, sessionId, HEARTBEAT_SEARCHING_MS)
@@ -465,10 +469,8 @@ class ScreenFrameGrabber(
         }
 
         if (delta.changed) {
-            if (!delta.isHeartbeat) {
+            if (!delta.isHeartbeat && !isSyncLocked) {
                 consecutiveBlankFrames = if (evalSummary.isBlank) consecutiveBlankFrames + 1 else 0
-            }
-            if (!isSilentSyncedHeartbeat) {
                 PerfLog.d(
                     PERF_TAG,
                     "frame d=${delta.deltaScore} hb=${delta.isHeartbeat} timer=$fromTimer " +
@@ -486,8 +488,8 @@ class ScreenFrameGrabber(
         }
 
         // Keep 25ms settle/heartbeat polling armed while searching or settling an active change;
-        // once synced and idle, arm a low-frequency 900ms safety check in case a subtle move or
-        // recapture after tap-selection had minimal outer-pixel delta.
+        // once synced and idle, arm a 550ms safety check in case a subtle move or recapture after
+        // tap-selection had minimal outer-pixel delta.
         val nextPollMs = if (!isSyncLocked || changeDetector.hasPendingChange) {
             SAMPLE_INTERVAL_MS
         } else {
@@ -594,6 +596,6 @@ class ScreenFrameGrabber(
         private const val SAMPLE_INTERVAL_MS = 25L
         private const val STATIC_TELEMETRY_PUBLISH_MS = 400L
         private const val HEARTBEAT_SEARCHING_MS = 600L
-        private const val HEARTBEAT_SYNCED_SAFETY_MS = 900L
+        private const val HEARTBEAT_SYNCED_SAFETY_MS = 550L
     }
 }

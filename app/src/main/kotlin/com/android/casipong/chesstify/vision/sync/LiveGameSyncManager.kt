@@ -980,12 +980,12 @@ class LiveGameSyncManager(
         private const val MIN_FUZZY_MATCH_SQUARES = 61
         private const val MIN_HIGHLIGHT_FUZZY_SQUARES = 60
         private const val MIN_FUZZY_MARGIN_SQUARES = 2
-        private const val CASTLING_TRANSITION_MAX_HOLD_MS = 180L
-        private const val FAST_PATH_MISMATCH_YOLO_FALLBACK_MS = 140L
-        private const val SINGLE_SQUARE_DRAG_FALLBACK_MS = 260L
+        private const val CASTLING_TRANSITION_MAX_HOLD_MS = 110L
+        private const val FAST_PATH_MISMATCH_YOLO_FALLBACK_MS = 75L
+        private const val SINGLE_SQUARE_DRAG_FALLBACK_MS = 150L
         private const val PROMOTION_PICKER_MODAL_WAIT_MS = 2_400L
         private const val SLIDE_AMEND_WINDOW_MS = 450L
-        private const val FAILED_SYNC_RETRY_COOLDOWN_MS = 900L
+        private const val FAILED_SYNC_RETRY_COOLDOWN_MS = 400L
         private const val MAX_PLAUSIBLE_RESYNC_SQUARE_DIFFS = 16
         private const val MAX_PLAUSIBLE_RESYNC_PIECE_DELTA = 3
         private val STARTING_PLACEMENT =

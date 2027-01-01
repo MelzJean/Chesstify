@@ -364,11 +364,6 @@ class BoardRecognitionPipeline(
                         PERF_TAG,
                         "fast ${fastSync.outcome} advanced=true conf=${fast.confidence} ms=$elapsed"
                     )
-                } else if (fastSync.outcome != FastOccupancyOutcome.MATCHED_OR_STATIC) {
-                    Log.d(
-                        PERF_TAG,
-                        "fast ${fastSync.outcome} conf=${fast.confidence} ms=$elapsed"
-                    )
                 }
                 when (fastSync.outcome) {
                     FastOccupancyOutcome.MATCHED_OR_STATIC -> {
@@ -540,14 +535,12 @@ class BoardRecognitionPipeline(
             )
             if (syncManager.isSynced && !forceImmediateSync && !forceRecoverAfterFastMismatch) {
                 val elapsed = SystemClock.elapsedRealtime() - startMs
-                lastClassifiedSnapshot = null
-                syncManager.onDetectedSnapshot(null)
-                _detectedSnapshot.value = null
-                _detectionResult.value = VisionDetectionResult(
+                _detectionResult.value = _detectionResult.value.copy(
                     frameWidth = frame.width,
                     frameHeight = frame.height,
                     processingTimeMs = elapsed,
                     isBoardLocked = lockedYoloBoardRect != null,
+                    isBoardTransitioning = syncManager.hasPendingFastMismatch(),
                     isCalibrated = pieceClassifier.isCalibrated,
                     isNeuralModel = true
                 )
@@ -646,7 +639,7 @@ class BoardRecognitionPipeline(
                     if (!syncManager.hasPendingFastMismatch()) break
                     val now = SystemClock.elapsedRealtime()
                     if (!syncManager.isFastPathFallbackDue(now)) continue
-                    val spacing = MIN_RECHECK_INTERVAL_MS shl attempt.coerceAtMost(3)
+                    val spacing = if (attempt <= 1) MIN_RECHECK_INTERVAL_MS else (MIN_RECHECK_INTERVAL_MS * 2L)
                     if (now - lastAttemptAt < spacing) continue
                     lastAttemptAt = now
                     attempt++
@@ -814,8 +807,8 @@ class BoardRecognitionPipeline(
 
     companion object {
         const val PERF_TAG = "ChesstifyPerf"
-        private const val RECHECK_POLL_INTERVAL_MS = 40L
-        private const val MIN_RECHECK_INTERVAL_MS = 120L
+        private const val RECHECK_POLL_INTERVAL_MS = 30L
+        private const val MIN_RECHECK_INTERVAL_MS = 80L
         private const val MAX_RECHECK_WINDOW_MS = 5_000L
     }
 }

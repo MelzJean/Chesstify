@@ -8,6 +8,7 @@ import com.android.casipong.chesstify.core.model.ChessPiece
 import com.android.casipong.chesstify.core.model.PieceKind
 import com.android.casipong.chesstify.core.model.PlayerSide
 import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.PieceType
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
@@ -343,7 +344,13 @@ internal object SyncSignatureUtils {
                 exactMatchedMoves.add(move)
             } else if (originVacated) {
                 val resOcc = bw or bb
-                if (resOcc == detOcc && mismatchBits == move.to.bitboard) {
+                val checkedKingBit = if (trackedBoard.isKingAttacked) {
+                    trackedBoard.getBitboard(Piece.make(trackedBoard.sideToMove, PieceType.KING))
+                } else {
+                    0L
+                }
+                val allowedGlareBits = move.to.bitboard or checkedKingBit
+                if (resOcc == detOcc && (mismatchBits and allowedGlareBits.inv()) == 0L) {
                     if ((preOcc and move.to.bitboard) == 0L) {
                         binaryQuietExactMoves.add(move)
                     } else {

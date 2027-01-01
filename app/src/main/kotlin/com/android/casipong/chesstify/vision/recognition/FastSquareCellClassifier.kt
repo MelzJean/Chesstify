@@ -87,7 +87,10 @@ internal class FastSquareCellClassifier {
         bgG: Int,
         bgB: Int,
         isHighlighted: Boolean,
-        projectedMask: FrameProjectedMask? = null
+        projectedMask: FrameProjectedMask? = null,
+        baseR: Int = bgR,
+        baseG: Int = bgG,
+        baseB: Int = bgB
     ): FastCellClassification {
         val innerW = right - left
         val innerH = bottom - top
@@ -98,6 +101,7 @@ internal class FastSquareCellClassifier {
         val bgLuma = (77 * bgR + 150 * bgG + 29 * bgB) shr 8
         val bgChroma = SquarePixelSampling.pixelChroma(bgR, bgG, bgB)
         val bgGreenExcess = bgG - max(bgR, bgB)
+        val baseRedExcess = baseR - max(baseG, baseB)
         val rgbThresholdSq = if (isHighlighted) HIGHLIGHT_RGB_DISTANCE_SQ else NORMAL_RGB_DISTANCE_SQ
         val allowDarkOutlineFg = bgLuma >= SquarePixelSampling.BRIGHT_BG_OUTLINE_GUARD_LUMA
         val allowLightHaloFg = bgLuma <= DARK_SQUARE_HALO_MAX_BG_LUMA
@@ -112,6 +116,7 @@ internal class FastSquareCellClassifier {
         var occupiedPixels = 0
         var brightWhiteCount = 0
         var nonOutlineCount = 0
+        var redGlowPixels = 0
         var maxDistSq = 0f
         var minPieceLuma = 255
         var maxPieceLuma = 0
@@ -131,7 +136,10 @@ internal class FastSquareCellClassifier {
                 val b = rgbaBytes[px + 2].toInt() and 0xFF
                 val luma = (77 * r + 150 * g + 29 * b) shr 8
 
-                val isOverlayTint = isGreenIndicatorDot(r, g, b, bgGreenExcess) ||
+                val isRedGlow = isRedCheckGlowTint(r, g, b, baseRedExcess)
+                if (isRedGlow) redGlowPixels++
+                val isOverlayTint = isRedGlow ||
+                    isGreenIndicatorDot(r, g, b, bgGreenExcess) ||
                     (projectedMask != null && projectedMask.contains(x, y))
                 val dr = r - bgR
                 val dg = g - bgG
@@ -185,7 +193,14 @@ internal class FastSquareCellClassifier {
                 val isEnclosed = hasEnclosedSpan && c in (minFgCol + 1) until maxFgCol
                 if (!rowFg[c] && !isEnclosed) continue
                 if (projectedMask != null && projectedMask.contains(x0 + c, y)) continue
-                if (isGreenIndicatorDot(rowR[c], rowG[c], rowB[c], bgGreenExcess)) continue
+                val cr = rowR[c]
+                val cg = rowG[c]
+                val cb = rowB[c]
+                if (isGreenIndicatorDot(cr, cg, cb, bgGreenExcess) ||
+                    isRedCheckGlowTint(cr, cg, cb, baseRedExcess)
+                ) {
+                    continue
+                }
 
                 val luma = rowLuma[c]
                 // Enclosed pixels matching the square background are the background leaking
@@ -201,8 +216,9 @@ internal class FastSquareCellClassifier {
             }
         }
 
+        val effectiveHighlight = isHighlighted || redGlowPixels >= MIN_RED_GLOW_PIXELS
         if (sampledTotal == 0) {
-            return FastCellClassification(side = null, highlighted = isHighlighted, confident = false)
+            return FastCellClassification(side = null, highlighted = effectiveHighlight, confident = false)
         }
 
         val occupiedRatio = occupiedPixels.toFloat() / sampledTotal
@@ -215,7 +231,11 @@ internal class FastSquareCellClassifier {
             edgeRatio < MIN_SHARP_EDGE_RATIO ||
             !hasRealPieceContrast
         ) {
-            return FastCellClassification(side = null, highlighted = isHighlighted, confident = occupiedRatio < 0.05f)
+            return FastCellClassification(
+                side = null,
+                highlighted = effectiveHighlight,
+                confident = occupiedRatio < 0.05f
+            )
         }
 
         val whiteRatio = brightWhiteCount.toFloat() / occupiedPixels
@@ -229,20 +249,32 @@ internal class FastSquareCellClassifier {
             p80Luma >= SquarePixelSampling.WHITE_FILL_LUMA_THRESHOLD
         return FastCellClassification(
             side = if (isWhite) PlayerSide.WHITE else PlayerSide.BLACK,
-            highlighted = isHighlighted,
+            highlighted = effectiveHighlight,
             confident = true
         )
     }
 
     /**
      * Filters synthetic emerald/green legal-move dots only when their green channel spikes well
-     * above both red/blue AND the square's own green excess, preserving green board themes,
-     * brown/wooden piece sets, and red king-in-check highlights.
+     * above both red/blue AND the square's own green excess, preserving green board themes
+     * and brown/wooden piece sets.
      */
     private fun isGreenIndicatorDot(r: Int, g: Int, b: Int, bgGreenExcess: Int): Boolean {
         val greenExcess = g - max(r, b)
         return greenExcess > ABS_GREEN_DOT_EXCESS &&
             (greenExcess - max(0, bgGreenExcess)) > REL_GREEN_DOT_EXCESS
+    }
+
+    /**
+     * Filters radial crimson/red king-in-check glow (Chess.com / Lichess check halo) relative to
+     * the board's unhighlighted parity square baseline so checked kings do not flip color and
+     * vacated check squares immediately read as empty, without stripping warm brown pieces.
+     */
+    private fun isRedCheckGlowTint(r: Int, g: Int, b: Int, baseRedExcess: Int): Boolean {
+        if (r < MIN_RED_GLOW_CHANNEL) return false
+        val redExcess = r - max(g, b)
+        return redExcess > ABS_RED_GLOW_EXCESS &&
+            (redExcess - max(0, baseRedExcess)) > REL_RED_GLOW_EXCESS
     }
 
     companion object {
@@ -253,6 +285,10 @@ internal class FastSquareCellClassifier {
 
         private const val ABS_GREEN_DOT_EXCESS = 26
         private const val REL_GREEN_DOT_EXCESS = 24
+        private const val MIN_RED_GLOW_CHANNEL = 135
+        private const val ABS_RED_GLOW_EXCESS = 38
+        private const val REL_RED_GLOW_EXCESS = 32
+        private const val MIN_RED_GLOW_PIXELS = 8
         private const val HIGHLIGHT_RGB_DISTANCE_SQ = 22f * 22f
         private const val NORMAL_RGB_DISTANCE_SQ = 20f * 20f
         private const val HIGHLIGHT_CHROMA_DROP_MIN = 14f

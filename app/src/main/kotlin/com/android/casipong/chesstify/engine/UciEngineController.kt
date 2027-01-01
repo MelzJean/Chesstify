@@ -315,8 +315,13 @@ class UciEngineController {
             activeHasPromotion = cmd.hasLegalPromotion
             activeBudgetMs = cmd.requestedBudgetMs
             activeIsSpeculative = cmd.isSpeculative
-            activeFirstArrowMinDepth = firstArrowMinDepthForBudget(cmd.moveTimeMs)
-            activeFirstArrowMaxWaitMs = ((cmd.moveTimeMs * 30L) / 100L).coerceIn(140L, MAX_FIRST_ARROW_WAIT_MS)
+            activeFirstArrowMinDepth = firstArrowMinDepthForBudget(cmd.moveTimeMs, cmd.legalMoveCount)
+            val maxWaitCap = if (cmd.legalMoveCount <= 6) {
+                FORCED_CHECK_FIRST_ARROW_WAIT_MS
+            } else {
+                MAX_FIRST_ARROW_WAIT_MS
+            }
+            activeFirstArrowMaxWaitMs = ((cmd.moveTimeMs * 22L) / 100L).coerceIn(90L, maxWaitCap)
             earlyStopRequestedForSearch = false
             hasPublishedFirstArrow = false
             previousCompletedIterBest = null
@@ -638,7 +643,8 @@ class UciEngineController {
         }
     }
 
-    private fun firstArrowMinDepthForBudget(budgetMs: Int): Int = when {
+    private fun firstArrowMinDepthForBudget(budgetMs: Int, legalMoveCount: Int): Int = when {
+        legalMoveCount <= 6 -> MIN_PREVIEW_ARROW_DEPTH
         budgetMs >= 2_500 -> DEEP_PREVIEW_ARROW_DEPTH
         budgetMs >= 900 -> MEDIUM_PREVIEW_ARROW_DEPTH
         else -> MIN_PREVIEW_ARROW_DEPTH
@@ -662,13 +668,14 @@ class UciEngineController {
         private const val BALANCED_CONTEMPT = 18
         private const val ATTACKER_CONTEMPT = 65
 
-        private const val MIN_PREVIEW_ARROW_DEPTH = 7
-        private const val MEDIUM_PREVIEW_ARROW_DEPTH = 9
+        private const val MIN_PREVIEW_ARROW_DEPTH = 6
+        private const val MEDIUM_PREVIEW_ARROW_DEPTH = 8
         private const val DEEP_PREVIEW_ARROW_DEPTH = 10
-        private const val MAX_FIRST_ARROW_WAIT_MS = 280L
+        private const val MAX_FIRST_ARROW_WAIT_MS = 175L
+        private const val FORCED_CHECK_FIRST_ARROW_WAIT_MS = 115L
         private const val FORCED_SINGLE_MOVE_MS = 180
         private const val FORCED_MATE_STOP_MIN_DEPTH = 12
-        private const val INFO_PUBLISH_THROTTLE_MS = 220L
+        private const val INFO_PUBLISH_THROTTLE_MS = 180L
         private const val HANDSHAKE_TIMEOUT_MS = 5_000L
         private const val STOP_TRANSITION_FALLBACK_MS = 400L
         private const val STOP_BESTMOVE_TIMEOUT_MS = 200L

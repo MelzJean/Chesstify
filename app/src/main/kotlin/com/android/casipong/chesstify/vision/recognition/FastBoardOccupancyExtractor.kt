@@ -258,7 +258,10 @@ internal class FastBoardOccupancyExtractor {
                             bgG = bgG,
                             bgB = bgB,
                             isHighlighted = isHighlighted,
-                            projectedMask = projectedMask
+                            projectedMask = projectedMask,
+                            baseR = baseR,
+                            baseG = baseG,
+                            baseB = baseB
                         )
                     }
                 }

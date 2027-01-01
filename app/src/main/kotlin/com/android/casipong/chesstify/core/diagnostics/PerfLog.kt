@@ -1,6 +1,7 @@
 package com.android.casipong.chesstify.core.diagnostics
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -32,9 +33,13 @@ object PerfLog {
     private val lock = Any()
     private val pending = StringBuilder(8 * 1024)
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val reusableDate = Date()
     private var logFile: File? = null
     private var writerHandler: Handler? = null
     private var flushScheduled = false
+
+    @Volatile
+    private var logcatEnabled = false
 
     private val flushRunnable = Runnable {
         flush()
@@ -46,13 +51,15 @@ object PerfLog {
 
     fun initialize(context: Context) {
         synchronized(lock) {
+            logcatEnabled = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
             if (logFile != null) return
             val file = resolveLogFile(context)
             runCatching {
                 file.parentFile?.mkdirs()
                 // Keep the file bounded across long sessions; truncate rather than grow forever.
                 if (file.length() > MAX_FILE_BYTES) file.writeText("")
-                file.appendText("===== session ${timeFormat.format(Date())} =====\n")
+                reusableDate.time = System.currentTimeMillis()
+                file.appendText("===== session ${timeFormat.format(reusableDate)} =====\n")
             }
             logFile = file
             if (writerHandler == null) {
@@ -82,14 +89,18 @@ object PerfLog {
     }
 
     fun d(tag: String, message: String) {
-        Log.d(tag, message)
+        if (logcatEnabled) {
+            Log.d(tag, message)
+        }
         append(message)
     }
 
     private fun append(message: String) {
+        val nowMs = System.currentTimeMillis()
         synchronized(lock) {
             if (logFile == null) return
-            pending.append(timeFormat.format(Date())).append(' ').append(message).append('\n')
+            reusableDate.time = nowMs
+            pending.append(timeFormat.format(reusableDate)).append(' ').append(message).append('\n')
             if (pending.length > MAX_PENDING_CHARS) {
                 // The writer could not keep up; keep the newest lines rather than growing forever.
                 pending.delete(0, pending.length - MAX_PENDING_CHARS)

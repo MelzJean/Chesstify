@@ -82,11 +82,8 @@ class LiveGameSyncManager(
     }
 
     private fun fallbackThresholdForScore(mismatchScore: Int): Long = when {
-        // 63/64 squares matching is either an active single-piece finger drag or a 1-square UI
-        // badge/glare artifact — never a settled legal chess move, so never stall in YOLO.
-        hasSyncedBoard && mismatchScore == 63 -> Long.MAX_VALUE
-        hasSyncedBoard && mismatchScore == 62 && !lastMismatchHighlightsShifted ->
-            QUIET_TWO_SQUARE_FALLBACK_MS
+        hasSyncedBoard && (mismatchScore == 63 || (mismatchScore == 62 && !lastMismatchHighlightsShifted)) ->
+            QUIET_MISMATCH_FALLBACK_MS
         hasSyncedBoard && mismatchScore < 60 && SpecialMoveFastMatcher.hasLegalPawnPromotion(trackedBoard) ->
             PROMOTION_PICKER_MODAL_WAIT_MS
         else -> FAST_PATH_MISMATCH_YOLO_FALLBACK_MS
@@ -1061,7 +1058,7 @@ class LiveGameSyncManager(
         private const val MIN_FUZZY_MARGIN_SQUARES = 2
         private const val CASTLING_TRANSITION_MAX_HOLD_MS = 110L
         private const val FAST_PATH_MISMATCH_YOLO_FALLBACK_MS = 260L
-        private const val QUIET_TWO_SQUARE_FALLBACK_MS = 1_200L
+        private const val QUIET_MISMATCH_FALLBACK_MS = 700L
         private const val PROMOTION_PICKER_MODAL_WAIT_MS = 2_400L
         private const val SLIDE_AMEND_WINDOW_MS = 450L
         private const val FAILED_SYNC_RETRY_COOLDOWN_MS = 400L

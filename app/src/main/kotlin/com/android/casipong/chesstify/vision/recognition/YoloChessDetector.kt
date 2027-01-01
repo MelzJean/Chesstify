@@ -406,8 +406,11 @@ class YoloChessDetector(
         private fun acquireSessionOnWorker(context: Context): LoadedYoloSession? {
             sharedSession?.let { return it }
             if (permanentlyUnavailable.get()) return null
-            val appContext = context.applicationContext
-            val executor = yoloExecutor
+            synchronized(workerLock) {
+                sharedSession?.let { return it }
+                if (permanentlyUnavailable.get()) return null
+                val appContext = context.applicationContext
+                val executor = yoloExecutor
             return try {
                 val future = executor.submit(
                     Callable {
@@ -444,6 +447,7 @@ class YoloChessDetector(
                     permanentlyUnavailable.set(true)
                     null
                 }
+            }
             }
         }
 

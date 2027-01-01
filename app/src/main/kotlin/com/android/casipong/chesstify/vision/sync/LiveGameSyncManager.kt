@@ -56,6 +56,8 @@ class LiveGameSyncManager(
     private var fastPathFirstMismatchElapsedMs: Long = 0L
     private var lastMismatchScore: Int = 64
     private var lastMismatchHighlightsShifted: Boolean = false
+    private var pendingSlideSig: String? = null
+    private var pendingSlideFirstSeenMs: Long = 0L
     private var failedSyncKey: String? = null
     private var failedSyncAtMs: Long = 0L
     private var lastMismatchLogElapsedMs: Long = 0L
@@ -206,6 +208,24 @@ class LiveGameSyncManager(
                 canonicalSnapshot = EngineSessionHolder.sessionState.value.snapshot,
                 didAdvanceBoard = true
             )
+        }
+
+        if (highlightsShifted) {
+            if (pendingSlideSig != detectedColorSig) {
+                pendingSlideSig = detectedColorSig
+                pendingSlideFirstSeenMs = elapsedRealtimeMs
+                if (fastPathFirstMismatchElapsedMs == 0L) {
+                    fastPathFirstMismatchElapsedMs = elapsedRealtimeMs
+                    lastMismatchHighlightsShifted = true
+                }
+                return FastSyncResult(
+                    outcome = FastOccupancyOutcome.PENDING_MISMATCH,
+                    canonicalSnapshot = EngineSessionHolder.sessionState.value.snapshot
+                )
+            }
+        } else {
+            pendingSlideSig = null
+            pendingSlideFirstSeenMs = 0L
         }
 
         val minFuzzy = if (highlightsShifted) {

@@ -76,6 +76,8 @@ class ScreenFrameGrabber(
     private var lastStaticTelemetryPublishMs = 0L
     private var pendingDroppedStaticCount = 0L
     private var settleCheckScheduled = false
+    private var scheduledSettleAtElapsedMs = Long.MAX_VALUE
+    private var settleCheckRunnable: Runnable? = null
     private var fpsWindowStartMs = 0L
     private var fpsWindowFrames = 0
     private var consecutiveBlankFrames = 0
@@ -182,6 +184,8 @@ class ScreenFrameGrabber(
         lastStaticTelemetryPublishMs = 0L
         pendingDroppedStaticCount = 0L
         settleCheckScheduled = false
+        scheduledSettleAtElapsedMs = Long.MAX_VALUE
+        settleCheckRunnable = null
         fpsWindowStartMs = SystemClock.elapsedRealtime()
         fpsWindowFrames = 0
         consecutiveBlankFrames = 0
@@ -363,13 +367,24 @@ class ScreenFrameGrabber(
     }
 
     private fun scheduleSettleCheck(handler: Handler, sessionId: Long, delayMs: Long) {
-        if (settleCheckScheduled || !isRunning || activeSessionId != sessionId) return
-        settleCheckScheduled = true
-        handler.postDelayed({
+        if (!isRunning || activeSessionId != sessionId) return
+        val dueAt = SystemClock.elapsedRealtime() + delayMs
+        if (settleCheckScheduled) {
+            if (dueAt + 4L >= scheduledSettleAtElapsedMs) return
+            settleCheckRunnable?.let { handler.removeCallbacks(it) }
             settleCheckScheduled = false
-            if (!isRunning || activeSessionId != sessionId) return@postDelayed
+        }
+        val task = Runnable {
+            settleCheckScheduled = false
+            scheduledSettleAtElapsedMs = Long.MAX_VALUE
+            settleCheckRunnable = null
+            if (!isRunning || activeSessionId != sessionId) return@Runnable
             evaluateLatestAndMaybeDispatch(handler, sessionId, fromTimer = true)
-        }, delayMs)
+        }
+        settleCheckScheduled = true
+        scheduledSettleAtElapsedMs = dueAt
+        settleCheckRunnable = task
+        handler.postDelayed(task, delayMs)
     }
 
     private data class InPlaceEvalSummary(
@@ -397,9 +412,10 @@ class ScreenFrameGrabber(
                 boardRoi = currentBoardRoi,
                 elapsedMs = processNow,
                 heartbeatIntervalMs = HEARTBEAT_SEARCHING_MS,
-                isSynced = isSyncLocked
+                isSynced = isSyncLocked,
+                syncedHeartbeatIntervalMs = HEARTBEAT_SYNCED_SAFETY_MS
             )
-            val blank = if (delta.changed) isLikelyBlankFrame(rgbaBytes) else false
+            val blank = if (delta.changed && !delta.isHeartbeat) isLikelyBlankFrame(rgbaBytes) else false
             InPlaceEvalSummary(delta, width, height, blank)
         } ?: run {
             if (!isSyncLocked) scheduleSettleCheck(handler, sessionId, HEARTBEAT_SEARCHING_MS)
@@ -418,10 +434,11 @@ class ScreenFrameGrabber(
         }
 
         if (!isRunning || activeSessionId != sessionId) return
-        if (!delta.changed) {
+        val isSilentSyncedHeartbeat = delta.changed && delta.isHeartbeat && isSyncLocked
+        if (!delta.changed || isSilentSyncedHeartbeat) {
             pendingDroppedStaticCount++
         }
-        val shouldPublishTelemetry = delta.changed ||
+        val shouldPublishTelemetry = (delta.changed && !isSilentSyncedHeartbeat) ||
             (processNow - lastStaticTelemetryPublishMs) >= STATIC_TELEMETRY_PUBLISH_MS
         if (shouldPublishTelemetry) {
             val droppedBatch = pendingDroppedStaticCount
@@ -436,7 +453,11 @@ class ScreenFrameGrabber(
                     lastDeltaScore = delta.deltaScore,
                     frameWidth = evalSummary.width,
                     frameHeight = evalSummary.height,
-                    framesProcessed = if (delta.changed) prev.framesProcessed + 1 else prev.framesProcessed,
+                    framesProcessed = if (delta.changed && !isSilentSyncedHeartbeat) {
+                        prev.framesProcessed + 1
+                    } else {
+                        prev.framesProcessed
+                    },
                     framesDroppedStatic = prev.framesDroppedStatic + droppedBatch,
                     stopReason = null
                 )
@@ -444,13 +465,17 @@ class ScreenFrameGrabber(
         }
 
         if (delta.changed) {
-            consecutiveBlankFrames = if (evalSummary.isBlank) consecutiveBlankFrames + 1 else 0
-            PerfLog.d(
-                PERF_TAG,
-                "frame d=${delta.deltaScore} hb=${delta.isHeartbeat} timer=$fromTimer " +
-                    "blank=${evalSummary.isBlank} blankN=$consecutiveBlankFrames " +
-                    "size=${evalSummary.width}x${evalSummary.height}"
-            )
+            if (!delta.isHeartbeat) {
+                consecutiveBlankFrames = if (evalSummary.isBlank) consecutiveBlankFrames + 1 else 0
+            }
+            if (!isSilentSyncedHeartbeat) {
+                PerfLog.d(
+                    PERF_TAG,
+                    "frame d=${delta.deltaScore} hb=${delta.isHeartbeat} timer=$fromTimer " +
+                        "blank=${evalSummary.isBlank} blankN=$consecutiveBlankFrames " +
+                        "size=${evalSummary.width}x${evalSummary.height}"
+                )
+            }
             _frameSignals.trySend(
                 FrameChangeSignal(
                     deltaScore = delta.deltaScore,
@@ -461,10 +486,14 @@ class ScreenFrameGrabber(
         }
 
         // Keep 25ms settle/heartbeat polling armed while searching or settling an active change;
-        // once synced and completely idle, wait quietly for the next SurfaceFlinger frame.
-        if (!isSyncLocked || changeDetector.hasPendingChange) {
-            scheduleSettleCheck(handler, sessionId, SAMPLE_INTERVAL_MS)
+        // once synced and idle, arm a low-frequency 900ms safety check in case a subtle move or
+        // recapture after tap-selection had minimal outer-pixel delta.
+        val nextPollMs = if (!isSyncLocked || changeDetector.hasPendingChange) {
+            SAMPLE_INTERVAL_MS
+        } else {
+            HEARTBEAT_SYNCED_SAFETY_MS
         }
+        scheduleSettleCheck(handler, sessionId, nextPollMs)
     }
 
     private fun isLikelyBlankFrame(rgbaBytes: ByteArray): Boolean {
@@ -565,5 +594,6 @@ class ScreenFrameGrabber(
         private const val SAMPLE_INTERVAL_MS = 25L
         private const val STATIC_TELEMETRY_PUBLISH_MS = 400L
         private const val HEARTBEAT_SEARCHING_MS = 600L
+        private const val HEARTBEAT_SYNCED_SAFETY_MS = 900L
     }
 }

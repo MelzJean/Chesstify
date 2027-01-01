@@ -50,7 +50,8 @@ class FrameChangeDetector(
         boardRoi: ManualBoardRoi?,
         elapsedMs: Long,
         heartbeatIntervalMs: Long = HEARTBEAT_INTERVAL_MS,
-        isSynced: Boolean = false
+        isSynced: Boolean = false,
+        syncedHeartbeatIntervalMs: Long = SYNCED_HEARTBEAT_INTERVAL_MS
     ): DeltaResult = synchronized(stateLock) {
         if (width <= 0 || height <= 0 || rgbaBytes.size < width * height * 4) {
             return DeltaResult(changed = false, deltaScore = 0f, isHeartbeat = false)
@@ -93,7 +94,8 @@ class FrameChangeDetector(
             pendingRgb = null
             pendingMask = null
             settledTickStreak = 0
-            if (!isSynced && (elapsedMs - lastEmitElapsedMs) >= heartbeatIntervalMs) {
+            val activeHeartbeatMs = if (isSynced) syncedHeartbeatIntervalMs else heartbeatIntervalMs
+            if (activeHeartbeatMs > 0L && (elapsedMs - lastEmitElapsedMs) >= activeHeartbeatMs) {
                 lastEmitElapsedMs = elapsedMs
                 return DeltaResult(changed = true, deltaScore = baselineDelta, isHeartbeat = true)
             }
@@ -231,13 +233,25 @@ class FrameChangeDetector(
 
         val overlayMask = OverlayBoundsTracker.getFrameRect(width, height)
         val projectedMask = OverlayBoundsTracker.getProjectedFrameMask(width, height)
+        val alignToBoardCells = boardRoi != null && boardRoi.isValid() &&
+            sampleRows == DEFAULT_SAMPLE_GRID && sampleCols == DEFAULT_SAMPLE_GRID
         var cIdx = 0
         var mIdx = 0
         for (sy in 0 until sampleRows) {
-            val y = (roiTopPx + ((sy + 0.5f) * roiHeightPx / sampleRows)).toInt().coerceIn(0, height - 1)
+            val yRatio = if (alignToBoardCells) {
+                ((sy shr 2) + CELL_INTERIOR_OFFSETS[sy and 3]) * 0.125f
+            } else {
+                (sy + 0.5f) / sampleRows
+            }
+            val y = (roiTopPx + yRatio * roiHeightPx).toInt().coerceIn(0, height - 1)
             val rowOffset = y * width * 4
             for (sx in 0 until sampleCols) {
-                val x = (roiLeftPx + ((sx + 0.5f) * roiWidthPx / sampleCols)).toInt().coerceIn(0, width - 1)
+                val xRatio = if (alignToBoardCells) {
+                    ((sx shr 2) + CELL_INTERIOR_OFFSETS[sx and 3]) * 0.125f
+                } else {
+                    (sx + 0.5f) / sampleCols
+                }
+                val x = (roiLeftPx + xRatio * roiWidthPx).toInt().coerceIn(0, width - 1)
                 val masked = OverlayBoundsTracker.isMasked(x, y, overlayMask) ||
                     (projectedMask != null && projectedMask.contains(x, y))
                 outMasked[mIdx++] = masked
@@ -314,14 +328,16 @@ class FrameChangeDetector(
     }
 
     companion object {
-        private const val DEFAULT_SAMPLE_GRID = 24
-        private const val DEFAULT_CHANGE_THRESHOLD = 0.0018f
+        private const val DEFAULT_SAMPLE_GRID = 32
+        private const val DEFAULT_CHANGE_THRESHOLD = 0.0014f
         private const val PIXEL_DIFF_TRIGGER = 14
-        private const val MIN_CHANGED_SAMPLES = 3
+        private const val MIN_CHANGED_SAMPLES = 2
         private const val MOTION_DIFF_TRIGGER = 24
         private const val MIN_MOTION_SAMPLES = 2
         private const val REQUIRED_UNSYNCED_SETTLED_TICKS = 1
-        private const val REQUIRED_SYNCED_SETTLED_TICKS = 2
+        private const val REQUIRED_SYNCED_SETTLED_TICKS = 1
         private const val HEARTBEAT_INTERVAL_MS = 250L
+        private const val SYNCED_HEARTBEAT_INTERVAL_MS = 900L
+        private val CELL_INTERIOR_OFFSETS = floatArrayOf(0.22f, 0.41f, 0.59f, 0.78f)
     }
 }

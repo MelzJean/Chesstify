@@ -70,12 +70,14 @@ internal object YoloModelLoader {
         val inputSize: Int
         try {
             val first = createBestEffortInterpreter(modelBuffer, allowAccelerators) ?: return null
-            tflite = first.first
-            delegate = first.second
+            tflite = first.interpreter
+            delegate = first.delegate
             // Never call resizeInput() on GPU/NNAPI delegates: static Ultralytics exports have fixed
             // [1, 640, 640, 3] shapes, and resizing an accelerated interpreter forces a second 50 MB
             // GPU graph compilation + ~400 MB transient native memory spike on cold start.
-            val canProbeDynamicCpuResize = delegate == null && !allowAccelerators &&
+            // When running on CPU XNNPACK (including automatic fallback when GPU/NNAPI is absent),
+            // probe dynamic 416x416 resizing for ~2.37x faster CPU inference.
+            val canProbeDynamicCpuResize = first.isCpuXnnpack &&
                 hasDynamicInputSignature(tflite!!)
             val reducedSize = if (canProbeDynamicCpuResize) {
                 tryResizeForFasterInference(tflite!!)
@@ -87,8 +89,8 @@ internal object YoloModelLoader {
             } else if (canProbeDynamicCpuResize) {
                 runCatching { tflite!!.close() }
                 val second = createBestEffortInterpreter(modelBuffer, allowAccelerators = false) ?: return null
-                tflite = second.first
-                delegate = second.second
+                tflite = second.interpreter
+                delegate = second.delegate
                 YoloPostProcessor.MODEL_INPUT_SIZE
             } else {
                 YoloPostProcessor.MODEL_INPUT_SIZE
@@ -171,11 +173,17 @@ internal object YoloModelLoader {
         return s8 * s8 + s16 * s16 + s32 * s32
     }
 
+    private data class CreatedInterpreter(
+        val interpreter: Interpreter,
+        val delegate: AutoCloseable?,
+        val isCpuXnnpack: Boolean
+    )
+
     @Suppress("DEPRECATION")
     private fun createBestEffortInterpreter(
         modelBuffer: ByteBuffer,
         allowAccelerators: Boolean
-    ): Pair<Interpreter, AutoCloseable?>? {
+    ): CreatedInterpreter? {
         val threadCount = (Runtime.getRuntime().availableProcessors() / 2)
             .coerceIn(2, MAX_INFERENCE_THREADS)
 
@@ -191,7 +199,7 @@ internal object YoloModelLoader {
                     }
                     val interpreter = Interpreter(modelBuffer.duplicate(), gpuOptions)
                     Log.i(TAG, "YOLOv8 TFLite interpreter initialized with GPU delegate")
-                    return interpreter to gpuDelegate
+                    return CreatedInterpreter(interpreter, gpuDelegate, isCpuXnnpack = false)
                 }
                 Log.i(TAG, "GPU delegate not compatible; trying NNAPI/XNNPACK")
             } catch (t: Throwable) {
@@ -207,7 +215,7 @@ internal object YoloModelLoader {
                 }
                 val nnapiInterpreter = Interpreter(modelBuffer.duplicate(), nnapiOptions)
                 Log.i(TAG, "YOLOv8 TFLite interpreter initialized with NNAPI")
-                return nnapiInterpreter to null
+                return CreatedInterpreter(nnapiInterpreter, null, isCpuXnnpack = false)
             } catch (t: Throwable) {
                 Log.i(TAG, "NNAPI unavailable for YOLOv8; falling back to CPU XNNPACK", t)
             }
@@ -219,7 +227,11 @@ internal object YoloModelLoader {
                 setUseXNNPACK(true)
                 setAllowFp16PrecisionForFp32(true)
             }
-            Interpreter(modelBuffer.duplicate(), options) to null
+            CreatedInterpreter(
+                interpreter = Interpreter(modelBuffer.duplicate(), options),
+                delegate = null,
+                isCpuXnnpack = true
+            )
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to initialize YOLOv8 TFLite XNNPACK interpreter", t)
             null

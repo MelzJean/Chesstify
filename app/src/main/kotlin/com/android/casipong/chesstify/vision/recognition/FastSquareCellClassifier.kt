@@ -97,6 +97,7 @@ internal class FastSquareCellClassifier {
 
         val bgLuma = (77 * bgR + 150 * bgG + 29 * bgB) shr 8
         val bgChroma = SquarePixelSampling.pixelChroma(bgR, bgG, bgB)
+        val bgGreenExcess = bgG - max(bgR, bgB)
         val rgbThresholdSq = if (isHighlighted) HIGHLIGHT_RGB_DISTANCE_SQ else NORMAL_RGB_DISTANCE_SQ
         val allowDarkOutlineFg = bgLuma >= SquarePixelSampling.BRIGHT_BG_OUTLINE_GUARD_LUMA
         val allowLightHaloFg = bgLuma <= DARK_SQUARE_HALO_MAX_BG_LUMA
@@ -130,7 +131,7 @@ internal class FastSquareCellClassifier {
                 val b = rgbaBytes[px + 2].toInt() and 0xFF
                 val luma = (77 * r + 150 * g + 29 * b) shr 8
 
-                val isOverlayTint = SquarePixelSampling.isOverlayIndicatorTint(r, g, b) ||
+                val isOverlayTint = isGreenIndicatorDot(r, g, b, bgGreenExcess) ||
                     (projectedMask != null && projectedMask.contains(x, y))
                 val dr = r - bgR
                 val dg = g - bgG
@@ -184,7 +185,7 @@ internal class FastSquareCellClassifier {
                 val isEnclosed = hasEnclosedSpan && c in (minFgCol + 1) until maxFgCol
                 if (!rowFg[c] && !isEnclosed) continue
                 if (projectedMask != null && projectedMask.contains(x0 + c, y)) continue
-                if (SquarePixelSampling.isOverlayIndicatorTint(rowR[c], rowG[c], rowB[c])) continue
+                if (isGreenIndicatorDot(rowR[c], rowG[c], rowB[c], bgGreenExcess)) continue
 
                 val luma = rowLuma[c]
                 // Enclosed pixels matching the square background are the background leaking
@@ -233,12 +234,25 @@ internal class FastSquareCellClassifier {
         )
     }
 
+    /**
+     * Filters synthetic emerald/green legal-move dots only when their green channel spikes well
+     * above both red/blue AND the square's own green excess, preserving green board themes,
+     * brown/wooden piece sets, and red king-in-check highlights.
+     */
+    private fun isGreenIndicatorDot(r: Int, g: Int, b: Int, bgGreenExcess: Int): Boolean {
+        val greenExcess = g - max(r, b)
+        return greenExcess > ABS_GREEN_DOT_EXCESS &&
+            (greenExcess - max(0, bgGreenExcess)) > REL_GREEN_DOT_EXCESS
+    }
+
     companion object {
         private const val CORNER_RATIO = 0.14f
         private const val BOX68_MIN_RATIO = 0.16f
         private const val BOX68_MAX_RATIO = 0.84f
         private const val MAX_INNER_DIM = 96
 
+        private const val ABS_GREEN_DOT_EXCESS = 26
+        private const val REL_GREEN_DOT_EXCESS = 24
         private const val HIGHLIGHT_RGB_DISTANCE_SQ = 22f * 22f
         private const val NORMAL_RGB_DISTANCE_SQ = 20f * 20f
         private const val HIGHLIGHT_CHROMA_DROP_MIN = 14f

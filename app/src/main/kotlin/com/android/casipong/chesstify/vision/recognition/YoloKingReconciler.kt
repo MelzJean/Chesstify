@@ -15,7 +15,8 @@ import kotlin.math.roundToInt
 internal object YoloKingReconciler {
 
     private const val MIN_MISSING_KING_PROMOTION_SCORE = 0.30f
-    private const val PARITY_HIGHLIGHT_CHANNEL_DELTA = 22
+    private const val PARITY_HIGHLIGHT_CHANNEL_DELTA = 18
+    private const val PARITY_HIGHLIGHT_L1_DELTA = 36
     private const val MAX_UNMASKED_CELL_OVERLAP = 0.08f
 
     fun enforceSingleKingPerSide(
@@ -172,11 +173,12 @@ internal object YoloKingReconciler {
                     val br = if (isEven) baseEvenR else baseOddR
                     val bg = if (isEven) baseEvenG else baseOddG
                     val bb = if (isEven) baseEvenB else baseOddB
-                    val maxDelta = max(
-                        abs(bgRs[sq] - br),
-                        max(abs(bgGs[sq] - bg), abs(bgBs[sq] - bb))
-                    )
-                    maxDelta >= PARITY_HIGHLIGHT_CHANNEL_DELTA
+                    val dr = abs(bgRs[sq] - br)
+                    val dg = abs(bgGs[sq] - bg)
+                    val db = abs(bgBs[sq] - bb)
+                    val maxDelta = max(dr, max(dg, db))
+                    maxDelta >= PARITY_HIGHLIGHT_CHANNEL_DELTA ||
+                        (dr + dg + db) >= PARITY_HIGHLIGHT_L1_DELTA
                 }
             }
         }

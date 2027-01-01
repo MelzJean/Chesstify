@@ -20,14 +20,32 @@ internal class UciPositionHistory {
         val isNewGame: Boolean = false
     )
 
+    private data class BridgedStep(
+        val moves: List<String>,
+        val resultingFens: List<String>
+    )
+
     private var rootFen: String? = null
     private val moves = ArrayList<String>(96)
     private val pathFens = ArrayList<String>(96)
 
     @Synchronized
     fun update(fen: String): PositionCommandResult {
-        val valid = LegalPositionValidator.validate(fen) as? LegalPositionValidator.ValidationResult.Valid
-            ?: return PositionCommandResult("position fen $fen", isRepetition = false, plyCount = 0)
+        val trimmed = fen.trim()
+        val lastKnown = pathFens.lastOrNull()
+        if (lastKnown != null && trimmed == lastKnown) {
+            val currentPlacement = lastKnown.substringBefore(' ')
+            val isRepetition = pathFens.dropLast(1).any { it.substringBefore(' ') == currentPlacement }
+            return PositionCommandResult(
+                command = buildCommand(lastKnown),
+                isRepetition = isRepetition,
+                plyCount = moves.size,
+                isNewGame = false
+            )
+        }
+
+        val valid = LegalPositionValidator.validate(trimmed) as? LegalPositionValidator.ValidationResult.Valid
+            ?: return PositionCommandResult("position fen $trimmed", isRepetition = false, plyCount = 0)
         val target = valid.normalizedFen
         val isStartPlacement = target.substringBefore(' ') == START_PLACEMENT
 
@@ -46,13 +64,17 @@ internal class UciPositionHistory {
         } else if (target != pathFens.last()) {
             val bridged = findOneOrTwoPlyMoves(pathFens.last(), target)
             if (bridged != null) {
-                moves.addAll(bridged)
-                rebuildPath()
+                moves.addAll(bridged.moves)
+                pathFens.addAll(bridged.resultingFens)
             } else {
                 val earlierIndex = pathFens.indexOf(target)
                 if (earlierIndex >= 0) {
-                    repeat(moves.size - earlierIndex) { moves.removeAt(moves.lastIndex) }
-                    rebuildPath()
+                    while (moves.size > earlierIndex) {
+                        moves.removeAt(moves.lastIndex)
+                    }
+                    while (pathFens.size > earlierIndex + 1) {
+                        pathFens.removeAt(pathFens.lastIndex)
+                    }
                 } else {
                     resetTo(target)
                 }
@@ -75,11 +97,18 @@ internal class UciPositionHistory {
      */
     @Synchronized
     fun preview(fen: String): PositionCommandResult {
-        val valid = LegalPositionValidator.validate(fen) as? LegalPositionValidator.ValidationResult.Valid
-            ?: return PositionCommandResult("position fen $fen", isRepetition = false, plyCount = 0)
-        val target = valid.normalizedFen
+        val trimmed = fen.trim()
         val start = rootFen
         val lastFen = pathFens.lastOrNull()
+        if (start != null && lastFen != null && trimmed == lastFen) {
+            val placement = lastFen.substringBefore(' ')
+            val rep = pathFens.dropLast(1).any { it.substringBefore(' ') == placement }
+            return PositionCommandResult(buildCommand(lastFen), rep, moves.size)
+        }
+
+        val valid = LegalPositionValidator.validate(trimmed) as? LegalPositionValidator.ValidationResult.Valid
+            ?: return PositionCommandResult("position fen $trimmed", isRepetition = false, plyCount = 0)
+        val target = valid.normalizedFen
 
         if (start == null || lastFen == null) {
             return PositionCommandResult("position fen $target", isRepetition = false, plyCount = 0)
@@ -92,9 +121,9 @@ internal class UciPositionHistory {
 
         val bridged = findOneOrTwoPlyMoves(lastFen, target)
         if (bridged != null) {
-            val allMoves = ArrayList<String>(moves.size + bridged.size).apply {
+            val allMoves = ArrayList<String>(moves.size + bridged.moves.size).apply {
                 addAll(moves)
-                addAll(bridged)
+                addAll(bridged.moves)
             }
             val placement = target.substringBefore(' ')
             val rep = pathFens.any { it.substringBefore(' ') == placement }
@@ -119,20 +148,6 @@ internal class UciPositionHistory {
         pathFens.add(fen)
     }
 
-    private fun rebuildPath() {
-        val start = rootFen ?: return
-        val board = runCatching { Board().apply { loadFromFen(start) } }.getOrNull() ?: return
-        val rebuilt = ArrayList<String>(moves.size + 1)
-        rebuilt.add(board.fen)
-        for (uci in moves) {
-            val move = board.legalMoves().firstOrNull { it.toString().lowercase() == uci } ?: return
-            board.doMove(move)
-            rebuilt.add(board.fen)
-        }
-        pathFens.clear()
-        pathFens.addAll(rebuilt)
-    }
-
     private fun buildCommand(targetFen: String): String {
         val start = rootFen
         if (start == null || pathFens.lastOrNull() != targetFen) {
@@ -142,7 +157,7 @@ internal class UciPositionHistory {
         return if (moves.isEmpty()) base else "$base moves ${moves.joinToString(" ")}"
     }
 
-    private fun findOneOrTwoPlyMoves(fromFen: String, toFen: String): List<String>? {
+    private fun findOneOrTwoPlyMoves(fromFen: String, toFen: String): BridgedStep? {
         val fromBoard = runCatching { Board().apply { loadFromFen(fromFen) } }.getOrNull() ?: return null
         val toBoard = runCatching { Board().apply { loadFromFen(toFen) } }.getOrNull() ?: return null
         val targetWhiteBb = toBoard.getBitboard(Side.WHITE)
@@ -155,7 +170,12 @@ internal class UciPositionHistory {
                     fromBoard.getBitboard(Side.BLACK) == targetBlackBb &&
                     fromBoard.fen == toFen
                 fromBoard.undoMove()
-                if (matched) return listOf(m1.toString().lowercase())
+                if (matched) {
+                    return BridgedStep(
+                        moves = listOf(m1.toString().lowercase()),
+                        resultingFens = listOf(toFen)
+                    )
+                }
             }
             return null
         }
@@ -168,6 +188,7 @@ internal class UciPositionHistory {
                     (fromBoard.getBitboard(Side.BLACK) xor targetBlackBb)
             )
             if (diffAfterM1 <= MAX_SINGLE_PLY_BIT_DIFF) {
+                val midFen = fromBoard.fen
                 for (m2 in fromBoard.legalMoves()) {
                     fromBoard.doMove(m2)
                     val matched = fromBoard.getBitboard(Side.WHITE) == targetWhiteBb &&
@@ -176,7 +197,10 @@ internal class UciPositionHistory {
                     fromBoard.undoMove()
                     if (matched) {
                         fromBoard.undoMove()
-                        return listOf(m1.toString().lowercase(), m2.toString().lowercase())
+                        return BridgedStep(
+                            moves = listOf(m1.toString().lowercase(), m2.toString().lowercase()),
+                            resultingFens = listOf(midFen, toFen)
+                        )
                     }
                 }
             }

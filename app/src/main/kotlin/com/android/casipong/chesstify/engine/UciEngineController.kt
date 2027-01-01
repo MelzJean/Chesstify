@@ -246,7 +246,7 @@ class UciEngineController {
             }
 
             val cores = Runtime.getRuntime().availableProcessors()
-            val threadCount = (cores - 2).coerceIn(MIN_THREADS, MAX_THREADS)
+            val threadCount = (cores / 2).coerceIn(MIN_THREADS, MAX_THREADS)
             val hashMb = if (cores >= 6) HIGH_CORE_HASH_MB else DEFAULT_HASH_MB
 
             StockfishNativeBridge.nativeSendCommand("setoption name Threads value $threadCount")
@@ -316,7 +316,7 @@ class UciEngineController {
             activeBudgetMs = cmd.requestedBudgetMs
             activeIsSpeculative = cmd.isSpeculative
             activeFirstArrowMinDepth = firstArrowMinDepthForBudget(cmd.moveTimeMs)
-            activeFirstArrowMaxWaitMs = ((cmd.moveTimeMs * 45L) / 100L).coerceIn(180L, MAX_FIRST_ARROW_WAIT_MS)
+            activeFirstArrowMaxWaitMs = ((cmd.moveTimeMs * 30L) / 100L).coerceIn(140L, MAX_FIRST_ARROW_WAIT_MS)
             earlyStopRequestedForSearch = false
             hasPublishedFirstArrow = false
             previousCompletedIterBest = null
@@ -648,9 +648,9 @@ class UciEngineController {
         private const val TAG = "UciEngineController"
         private const val PERF_TAG = "ChesstifyPerf"
         private const val MIN_THREADS = 2
-        private const val MAX_THREADS = 6
+        private const val MAX_THREADS = 4
         private const val DEFAULT_HASH_MB = 64
-        private const val HIGH_CORE_HASH_MB = 96
+        private const val HIGH_CORE_HASH_MB = 64
         private const val MAX_SKILL_LEVEL = 20
 
         private const val SOLID_MULTIPV = 1
@@ -662,10 +662,10 @@ class UciEngineController {
         private const val BALANCED_CONTEMPT = 18
         private const val ATTACKER_CONTEMPT = 65
 
-        private const val MIN_PREVIEW_ARROW_DEPTH = 8
-        private const val MEDIUM_PREVIEW_ARROW_DEPTH = 11
-        private const val DEEP_PREVIEW_ARROW_DEPTH = 12
-        private const val MAX_FIRST_ARROW_WAIT_MS = 520L
+        private const val MIN_PREVIEW_ARROW_DEPTH = 7
+        private const val MEDIUM_PREVIEW_ARROW_DEPTH = 9
+        private const val DEEP_PREVIEW_ARROW_DEPTH = 10
+        private const val MAX_FIRST_ARROW_WAIT_MS = 280L
         private const val FORCED_SINGLE_MOVE_MS = 180
         private const val FORCED_MATE_STOP_MIN_DEPTH = 12
         private const val INFO_PUBLISH_THROTTLE_MS = 220L

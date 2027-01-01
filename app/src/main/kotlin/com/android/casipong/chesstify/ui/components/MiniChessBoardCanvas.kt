@@ -62,16 +62,21 @@ fun MiniChessBoardCanvas(
     val currentTapHandler by rememberUpdatedState(onSquareTapped)
     val moveAnim = remember { Animatable(1f) }
     val kingFallAnim = remember { Animatable(0f) }
-    val glowTransition = rememberInfiniteTransition(label = "KingCheckGlow")
-    val glowPulse by glowTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "KingCheckGlowPulse"
-    )
+    val glowPulse = if (kingInCheckSquare != null) {
+        val glowTransition = rememberInfiniteTransition(label = "KingCheckGlow")
+        val animatedGlow by glowTransition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "KingCheckGlowPulse"
+        )
+        animatedGlow
+    } else {
+        0f
+    }
     LaunchedEffect(isCheckmate, kingInCheckSquare) {
         if (isCheckmate && kingInCheckSquare != null) {
             kingFallAnim.snapTo(0f)

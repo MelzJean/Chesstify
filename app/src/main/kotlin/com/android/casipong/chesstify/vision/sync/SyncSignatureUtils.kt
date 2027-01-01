@@ -8,7 +8,6 @@ import com.android.casipong.chesstify.core.model.ChessPiece
 import com.android.casipong.chesstify.core.model.PieceKind
 import com.android.casipong.chesstify.core.model.PlayerSide
 import com.github.bhlangonijr.chesslib.Board
-import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.PieceType
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
@@ -23,13 +22,36 @@ internal object SyncSignatureUtils {
     private const val PERF_TAG = "ChesstifyPerf"
     private var lastMatchLogElapsedMs = 0L
 
+    private data class ColorBitboardKey(
+        val whiteBb: Long,
+        val blackBb: Long
+    )
+
+    private val CANONICAL_SQUARES: Array<Square> = Array(64) { idx ->
+        Square.fromValue(BoardSnapshot.squareName(idx / 8, idx % 8).uppercase())
+    }
+
+    private val CANONICAL_SQUARE_BITBOARDS: LongArray = LongArray(64) { idx ->
+        CANONICAL_SQUARES[idx].bitboard
+    }
+
+    private val SQUARE_TO_CANONICAL_INDEX: IntArray = IntArray(Square.entries.size) { -1 }.also { table ->
+        for (idx in 0 until 64) {
+            table[CANONICAL_SQUARES[idx].ordinal] = idx
+        }
+    }
+
     fun selectBestColorMatchedMove(
         candidates: List<Move>,
         detectedMatrix: List<List<ChessPiece?>>
     ): Move {
         if (candidates.size == 1) return candidates[0]
-        val destCoords = BoardSnapshot.parseSquare(candidates[0].to.name.lowercase())
-        val detectedKind = destCoords?.let { (r, c) -> detectedMatrix.getOrNull(r)?.getOrNull(c)?.kind }
+        val destIdx = squareToIndex(candidates[0].to)
+        val detectedKind = if (destIdx in 0..63) {
+            detectedMatrix.getOrNull(destIdx / 8)?.getOrNull(destIdx % 8)?.kind
+        } else {
+            null
+        }
         if (detectedKind != null) {
             candidates.firstOrNull { pieceTypeToKind(it.promotion.pieceType) == detectedKind }
                 ?.let { return it }
@@ -38,37 +60,59 @@ internal object SyncSignatureUtils {
     }
 
     fun buildColorSignature(board: List<List<ChessPiece?>>): String {
-        val sb = StringBuilder(64)
+        val chars = CharArray(64)
+        var i = 0
         for (r in 0..7) {
+            val row = board[r]
             for (c in 0..7) {
-                sb.append(
-                    when (board[r][c]?.side) {
-                        PlayerSide.WHITE -> 'W'
-                        PlayerSide.BLACK -> 'B'
-                        null -> '.'
-                    }
-                )
+                chars[i++] = when (row[c]?.side) {
+                    PlayerSide.WHITE -> 'W'
+                    PlayerSide.BLACK -> 'B'
+                    null -> '.'
+                }
             }
         }
-        return sb.toString()
+        return String(chars)
     }
 
     fun buildBoardColorSignature(board: Board): String {
-        val sb = StringBuilder(64)
-        for (row in 0..7) {
-            for (col in 0..7) {
-                val sq = Square.fromValue(BoardSnapshot.squareName(row, col).uppercase())
-                val piece = board.getPiece(sq)
-                sb.append(
-                    when {
-                        piece == Piece.NONE -> '.'
-                        piece.pieceSide == Side.WHITE -> 'W'
-                        else -> 'B'
-                    }
-                )
+        val whiteBb = board.getBitboard(Side.WHITE)
+        val blackBb = board.getBitboard(Side.BLACK)
+        val chars = CharArray(64)
+        for (i in 0 until 64) {
+            val bit = CANONICAL_SQUARE_BITBOARDS[i]
+            chars[i] = when {
+                (whiteBb and bit) != 0L -> 'W'
+                (blackBb and bit) != 0L -> 'B'
+                else -> '.'
             }
         }
-        return sb.toString()
+        return String(chars)
+    }
+
+    private fun colorSigToChesslibMasks(colorSig: String): Pair<Long, Long> {
+        var whiteBb = 0L
+        var blackBb = 0L
+        val len = minOf(64, colorSig.length)
+        for (i in 0 until len) {
+            val bit = CANONICAL_SQUARE_BITBOARDS[i]
+            when (colorSig[i]) {
+                'W' -> whiteBb = whiteBb or bit
+                'B' -> blackBb = blackBb or bit
+            }
+        }
+        return whiteBb to blackBb
+    }
+
+    private fun canonicalMaskToChesslibMask(canonicalMask: Long): Long {
+        if (canonicalMask == 0L) return 0L
+        var out = 0L
+        for (i in 0 until 64) {
+            if ((canonicalMask and (1L shl i)) != 0L) {
+                out = out or CANONICAL_SQUARE_BITBOARDS[i]
+            }
+        }
+        return out
     }
 
     fun countSignatureMatches(sigA: String, sigB: String): Int {
@@ -157,6 +201,13 @@ internal object SyncSignatureUtils {
         return fromNew || toNew
     }
 
+    private fun destinationHasNewHighlight(move: Move, previousMask: String, currentMask: String): Boolean {
+        if (currentMask.length != 64) return false
+        val toIdx = squareToIndex(move.to)
+        return toIdx in 0..63 && currentMask[toIdx] == 'H' &&
+            (previousMask.length != 64 || previousMask[toIdx] != 'H')
+    }
+
     private fun bothEndpointsHighlighted(move: Move, currentMask: String): Boolean {
         if (currentMask.length != 64) return false
         val fromIdx = squareToIndex(move.from)
@@ -194,7 +245,7 @@ internal object SyncSignatureUtils {
         detectedColorSig: String,
         detectedMatrix: List<List<ChessPiece?>> = emptyList()
     ): Pair<LegalPositionValidator.ValidationResult.Valid, String>? {
-        if (previousMoveUci.length < 4) return null
+        if (previousMoveUci.length < 4 || detectedColorSig.length != 64) return null
         val originSquare = previousMoveUci.substring(0, 2).lowercase()
         val parentBoard = runCatching { Board().apply { loadFromFen(parentFen) } }.getOrNull() ?: return null
         val sameOriginMoves = parentBoard.legalMoves().filter {
@@ -203,6 +254,7 @@ internal object SyncSignatureUtils {
         }
         if (sameOriginMoves.isEmpty()) return null
 
+        val (detW, detB) = colorSigToChesslibMasks(detectedColorSig)
         val exactMatches = ArrayList<Pair<String, Move>>(2)
         var bestFen: String? = null
         var bestMove: Move? = null
@@ -211,11 +263,12 @@ internal object SyncSignatureUtils {
 
         for (move in sameOriginMoves) {
             parentBoard.doMove(move)
-            val sig = buildBoardColorSignature(parentBoard)
-            if (sig == detectedColorSig) {
+            val bw = parentBoard.getBitboard(Side.WHITE)
+            val bb = parentBoard.getBitboard(Side.BLACK)
+            if (bw == detW && bb == detB) {
                 exactMatches.add(parentBoard.fen to move)
             } else {
-                val score = countSignatureMatches(sig, detectedColorSig)
+                val score = 64 - java.lang.Long.bitCount((bw xor detW) or (bb xor detB))
                 if (score > bestScore) {
                     secondScore = bestScore
                     bestScore = score
@@ -260,25 +313,47 @@ internal object SyncSignatureUtils {
         minFuzzyMargin: Int,
         previousHighlightMask: String,
         currentHighlightMask: String,
-        highlightShiftForced: Boolean
+        highlightShiftForced: Boolean,
+        changedSquaresMask: Long = 0L
     ): Move? {
-        val currentMatches = countSignatureMatches(buildBoardColorSignature(trackedBoard), detectedColorSig)
+        if (detectedColorSig.length != 64) return null
+        val (detW, detB) = colorSigToChesslibMasks(detectedColorSig)
+        val detOcc = detW or detB
+        val preW = trackedBoard.getBitboard(Side.WHITE)
+        val preB = trackedBoard.getBitboard(Side.BLACK)
+        val preOcc = preW or preB
+        val changedBb = canonicalMaskToChesslibMask(changedSquaresMask)
+        val currentMatches = 64 - java.lang.Long.bitCount((preW xor detW) or (preB xor detB))
+
         val legalMoves = trackedBoard.legalMoves()
         val exactMatchedMoves = ArrayList<Move>(4)
-        val fuzzyBySig = HashMap<String, MutableList<Move>>(legalMoves.size)
-        val scoreBySig = HashMap<String, Int>(legalMoves.size)
+        val binaryQuietExactMoves = ArrayList<Move>(4)
+        val captureColorGlareMoves = ArrayList<Move>(4)
+        val fuzzyByKey = HashMap<ColorBitboardKey, MutableList<Move>>(legalMoves.size)
+        val scoreByKey = HashMap<ColorBitboardKey, Int>(legalMoves.size)
 
         for (move in legalMoves) {
             val fromIdx = squareToIndex(move.from)
             val originVacated = fromIdx !in 0..63 || detectedColorSig[fromIdx] == '.'
             trackedBoard.doMove(move)
-            val resultSig = buildBoardColorSignature(trackedBoard)
-            if (resultSig == detectedColorSig) {
+            val bw = trackedBoard.getBitboard(Side.WHITE)
+            val bb = trackedBoard.getBitboard(Side.BLACK)
+            val mismatchBits = (bw xor detW) or (bb xor detB)
+            if (mismatchBits == 0L) {
                 exactMatchedMoves.add(move)
             } else if (originVacated) {
+                val resOcc = bw or bb
+                if (resOcc == detOcc && mismatchBits == move.to.bitboard) {
+                    if ((preOcc and move.to.bitboard) == 0L) {
+                        binaryQuietExactMoves.add(move)
+                    } else {
+                        captureColorGlareMoves.add(move)
+                    }
+                }
                 // Never fuzzy-match a move whose piece is still visibly sitting on its origin square.
-                fuzzyBySig.getOrPut(resultSig) { ArrayList(2) }.add(move)
-                scoreBySig.getOrPut(resultSig) { countSignatureMatches(resultSig, detectedColorSig) }
+                val key = ColorBitboardKey(bw, bb)
+                fuzzyByKey.getOrPut(key) { ArrayList(2) }.add(move)
+                scoreByKey.getOrPut(key) { 64 - java.lang.Long.bitCount(mismatchBits) }
             }
             trackedBoard.undoMove()
         }
@@ -286,8 +361,30 @@ internal object SyncSignatureUtils {
         if (exactMatchedMoves.isNotEmpty()) {
             return selectBestColorMatchedMove(exactMatchedMoves, detectedMatrix)
         }
+        // A quiet move whose 64-square binary occupancy (occupied vs empty) matches 64/64 and whose
+        // only color mismatch is highlight/shading glare on the newly occupied destination square
+        // is mathematically unique among all chess moves.
+        if (binaryQuietExactMoves.isNotEmpty()) {
+            return selectBestColorMatchedMove(binaryQuietExactMoves, detectedMatrix)
+        }
+        // A capture whose origin vacated, whose 62 non-endpoint squares all match, and whose
+        // destination square had its piece color obscured by glare is unambiguous whenever only one
+        // capture exists from that origin or only one capture destination actually changed pixels.
+        if (captureColorGlareMoves.isNotEmpty()) {
+            val distinctDests = captureColorGlareMoves.map { it.to }.distinct()
+            if (distinctDests.size == 1) {
+                return selectBestColorMatchedMove(captureColorGlareMoves, detectedMatrix)
+            }
+            val disambiguated = captureColorGlareMoves.filter { move ->
+                (changedBb and move.to.bitboard) != 0L ||
+                    destinationHasNewHighlight(move, previousHighlightMask, currentHighlightMask)
+            }
+            if (disambiguated.isNotEmpty() && disambiguated.map { it.to }.distinct().size == 1) {
+                return selectBestColorMatchedMove(disambiguated, detectedMatrix)
+            }
+        }
 
-        var bestSig: String? = null
+        var bestKey: ColorBitboardKey? = null
         var bestRawScore = -1
         var bestWeightedScore = -1
         var secondWeightedScore = -1
@@ -295,14 +392,17 @@ internal object SyncSignatureUtils {
         var secondHighlightScore = 0
         var bestTouchesHighlight = false
         var bestBothHighlighted = false
+        var bestBothChangedFromRef = false
 
-        for ((sig, rawScore) in scoreBySig) {
-            val moves = fuzzyBySig[sig].orEmpty()
+        for ((key, rawScore) in scoreByKey) {
+            val moves = fuzzyByKey[key].orEmpty()
             var highlightScore = 0
+            var pixelChangeBonus = 0
             var touchesNew = false
             var bothHighlighted = false
-            if (highlightShiftForced) {
-                for (move in moves) {
+            var bothChanged = false
+            for (move in moves) {
+                if (highlightShiftForced) {
                     val score = highlightTouchScore(move, previousHighlightMask, currentHighlightMask)
                     if (score > highlightScore) highlightScore = score
                     if (!touchesNew && touchesNewHighlight(move, previousHighlightMask, currentHighlightMask)) {
@@ -312,37 +412,49 @@ internal object SyncSignatureUtils {
                         bothHighlighted = true
                     }
                 }
+                if (changedBb != 0L &&
+                    (changedBb and move.from.bitboard) != 0L &&
+                    (changedBb and move.to.bitboard) != 0L
+                ) {
+                    bothChanged = true
+                    pixelChangeBonus = 2
+                }
             }
-            val weighted = rawScore + highlightScore
+            val weighted = rawScore + highlightScore + pixelChangeBonus
             if (weighted > bestWeightedScore) {
                 secondWeightedScore = bestWeightedScore
                 secondHighlightScore = bestHighlightScore
                 bestWeightedScore = weighted
                 bestRawScore = rawScore
                 bestHighlightScore = highlightScore
-                bestSig = sig
+                bestKey = key
                 bestTouchesHighlight = touchesNew
                 bestBothHighlighted = bothHighlighted
+                bestBothChangedFromRef = bothChanged
             } else if (weighted > secondWeightedScore) {
                 secondWeightedScore = weighted
                 secondHighlightScore = highlightScore
             }
         }
 
-        val requiredMargin = if (highlightShiftForced) 1 else minFuzzyMargin
+        val requiredMargin = if (highlightShiftForced || bestBothChangedFromRef) 1 else minFuzzyMargin
         val marginOk = secondWeightedScore < 0 || (bestWeightedScore - secondWeightedScore) >= requiredMargin
         val improves = bestRawScore > currentMatches
         val equalWithHighlight = highlightShiftForced &&
             bestTouchesHighlight &&
             bestBothHighlighted &&
             bestRawScore >= currentMatches
+        val equalWithPixelChange = bestBothChangedFromRef && bestRawScore >= currentMatches
         val oneBelowWithDestinationHighlight = highlightShiftForced &&
             bestTouchesHighlight &&
             bestBothHighlighted &&
             bestHighlightScore >= DESTINATION_HIGHLIGHT_SCORE &&
             bestRawScore == currentMatches - 1
-        val improvesOrHighlightShift = improves || equalWithHighlight || oneBelowWithDestinationHighlight
-        val accepted = bestSig != null &&
+        val improvesOrHighlightShift = improves ||
+            equalWithHighlight ||
+            equalWithPixelChange ||
+            oneBelowWithDestinationHighlight
+        val accepted = bestKey != null &&
             bestRawScore >= minFuzzySquares &&
             improvesOrHighlightShift &&
             marginOk
@@ -361,7 +473,7 @@ internal object SyncSignatureUtils {
             )
         }
         if (accepted) {
-            val bestMoves = bestSig?.let { fuzzyBySig[it] }.orEmpty()
+            val bestMoves = bestKey?.let { fuzzyByKey[it] }.orEmpty()
             if (bestMoves.isNotEmpty()) {
                 if (highlightShiftForced) {
                     val maxHighlight = bestMoves.maxOf {
@@ -388,13 +500,19 @@ internal object SyncSignatureUtils {
         previousHighlightMask: String = "",
         currentHighlightMask: String = ""
     ): Pair<LegalPositionValidator.ValidationResult.Valid, String>? {
-        val board = Board().apply { loadFromFen(trackedBoard.fen) }
-        val currentMatches = countSignatureMatches(buildBoardColorSignature(board), detectedColorSig)
+        if (detectedColorSig.length != 64) return null
+        val (detW, detB) = colorSigToChesslibMasks(detectedColorSig)
+        val preW = trackedBoard.getBitboard(Side.WHITE)
+        val preB = trackedBoard.getBitboard(Side.BLACK)
+        val currentMatches = 64 - java.lang.Long.bitCount((preW xor detW) or (preB xor detB))
         if (64 - currentMatches > MAX_TWO_PLY_CHANGED_SQUARES) return null
+
+        val board = Board().apply { loadFromFen(trackedBoard.fen) }
         val useHighlights = hasNewHighlight(previousHighlightMask, currentHighlightMask)
         val firstMoves = board.legalMoves()
 
         val exactPairs = ArrayList<Pair<String, Move>>(2)
+        var bestFuzzyKey: ColorBitboardKey? = null
         var bestFuzzyFen: String? = null
         val bestFuzzyMoves = ArrayList<Move>(2)
         var bestRawScore = -1
@@ -404,35 +522,46 @@ internal object SyncSignatureUtils {
 
         for (m1 in firstMoves) {
             board.doMove(m1)
-            val secondMoves = board.legalMoves()
-            for (m2 in secondMoves) {
-                board.doMove(m2)
-                val sig = buildBoardColorSignature(board)
-                if (sig == detectedColorSig) {
-                    exactPairs.add(board.fen to m2)
-                } else {
-                    val rawScore = countSignatureMatches(sig, detectedColorSig)
-                    val hlBonus = if (useHighlights) {
-                        highlightTouchScore(m2, previousHighlightMask, currentHighlightMask)
+            // Prune 1st-ply branches that moved too far away to reach detW/detB in 1 more ply.
+            val midDiff = java.lang.Long.bitCount(
+                (board.getBitboard(Side.WHITE) xor detW) or (board.getBitboard(Side.BLACK) xor detB)
+            )
+            if (midDiff <= MAX_TWO_PLY_MID_DIFF_SQUARES) {
+                val secondMoves = board.legalMoves()
+                for (m2 in secondMoves) {
+                    board.doMove(m2)
+                    val bw = board.getBitboard(Side.WHITE)
+                    val bb = board.getBitboard(Side.BLACK)
+                    if (bw == detW && bb == detB) {
+                        exactPairs.add(board.fen to m2)
                     } else {
-                        0
+                        val rawScore = 64 - java.lang.Long.bitCount((bw xor detW) or (bb xor detB))
+                        val hlBonus = if (useHighlights) {
+                            highlightTouchScore(m2, previousHighlightMask, currentHighlightMask)
+                        } else {
+                            0
+                        }
+                        val weighted = rawScore + hlBonus
+                        if (weighted > bestWeightedScore) {
+                            secondWeightedScore = bestWeightedScore
+                            bestWeightedScore = weighted
+                            bestRawScore = rawScore
+                            bestHighlightBonus = hlBonus
+                            bestFuzzyKey = ColorBitboardKey(bw, bb)
+                            bestFuzzyFen = if (rawScore >= minFuzzySquares) board.fen else null
+                            bestFuzzyMoves.clear()
+                            bestFuzzyMoves.add(m2)
+                        } else if (weighted == bestWeightedScore &&
+                            bestFuzzyKey?.whiteBb == bw &&
+                            bestFuzzyKey?.blackBb == bb
+                        ) {
+                            bestFuzzyMoves.add(m2)
+                        } else if (weighted > secondWeightedScore) {
+                            secondWeightedScore = weighted
+                        }
                     }
-                    val weighted = rawScore + hlBonus
-                    if (weighted > bestWeightedScore) {
-                        secondWeightedScore = bestWeightedScore
-                        bestWeightedScore = weighted
-                        bestRawScore = rawScore
-                        bestHighlightBonus = hlBonus
-                        bestFuzzyFen = board.fen
-                        bestFuzzyMoves.clear()
-                        bestFuzzyMoves.add(m2)
-                    } else if (weighted == bestWeightedScore && board.fen == bestFuzzyFen) {
-                        bestFuzzyMoves.add(m2)
-                    } else if (weighted > secondWeightedScore) {
-                        secondWeightedScore = weighted
-                    }
+                    board.undoMove()
                 }
-                board.undoMove()
             }
             board.undoMove()
         }
@@ -477,8 +606,8 @@ internal object SyncSignatureUtils {
         MidGameBoardRepairer.validateOrRepair(boardMatrix, preferredTurn)
 
     private fun squareToIndex(square: Square): Int {
-        val coords = BoardSnapshot.parseSquare(square.name.lowercase()) ?: return -1
-        return coords.first * 8 + coords.second
+        val ord = square.ordinal
+        return if (ord in SQUARE_TO_CANONICAL_INDEX.indices) SQUARE_TO_CANONICAL_INDEX[ord] else -1
     }
 
     private fun pieceTypeToKind(type: PieceType?): PieceKind? = when (type) {
@@ -492,5 +621,6 @@ internal object SyncSignatureUtils {
     }
 
     private const val MAX_TWO_PLY_CHANGED_SQUARES = 4
+    private const val MAX_TWO_PLY_MID_DIFF_SQUARES = 6
     private const val DESTINATION_HIGHLIGHT_SCORE = 3
 }

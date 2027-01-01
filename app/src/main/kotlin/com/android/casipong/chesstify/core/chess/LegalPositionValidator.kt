@@ -19,6 +19,20 @@ object LegalPositionValidator {
     const val STANDARD_START_FEN =
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val CANONICAL_SQUARES: Array<Square> = Array(64) { idx ->
+        Square.fromValue(BoardSnapshot.squareName(idx / 8, idx % 8).uppercase())
+    }
+    private val PAWN_BACK_RANKS_MASK: Long = run {
+        var mask = 0L
+        for (sq in Square.entries) {
+            if (sq != Square.NONE && (sq.rank == Rank.RANK_1 || sq.rank == Rank.RANK_8)) {
+                mask = mask or sq.bitboard
+            }
+        }
+        mask
+    }
+
     sealed interface ValidationResult {
         data class Valid(
             val normalizedFen: String,
@@ -50,7 +64,7 @@ object LegalPositionValidator {
             return ValidationResult.Invalid("FEN string is empty.")
         }
 
-        val fields = trimmed.split(Regex("\\s+"))
+        val fields = trimmed.split(WHITESPACE_REGEX)
         if (fields.size != 6) {
             return ValidationResult.Invalid("FEN must contain 6 space-separated fields.")
         }
@@ -62,19 +76,18 @@ object LegalPositionValidator {
             return ValidationResult.Invalid("Malformed FEN: ${e.message ?: "parse error"}")
         }
 
-        val whiteKings = board.getPieceLocation(Piece.WHITE_KING)
-        val blackKings = board.getPieceLocation(Piece.BLACK_KING)
-        if (whiteKings.size != 1 || blackKings.size != 1) {
+        if (java.lang.Long.bitCount(board.getBitboard(Piece.WHITE_KING)) != 1 ||
+            java.lang.Long.bitCount(board.getBitboard(Piece.BLACK_KING)) != 1
+        ) {
             return ValidationResult.Invalid(
                 "Position must contain exactly 1 White king and 1 Black king."
             )
         }
 
-        for (sq in Square.entries) {
-            if (sq == Square.NONE) continue
-            val piece = board.getPiece(sq)
-            if (piece == Piece.WHITE_PAWN || piece == Piece.BLACK_PAWN) {
-                if (sq.rank == Rank.RANK_1 || sq.rank == Rank.RANK_8) {
+        val allPawnsBb = board.getBitboard(Piece.WHITE_PAWN) or board.getBitboard(Piece.BLACK_PAWN)
+        if ((allPawnsBb and PAWN_BACK_RANKS_MASK) != 0L) {
+            for (sq in CANONICAL_SQUARES) {
+                if ((sq.bitboard and allPawnsBb and PAWN_BACK_RANKS_MASK) != 0L) {
                     return ValidationResult.Invalid(
                         "Illegal pawn placement on ${sq.name.lowercase()}."
                     )
@@ -195,10 +208,9 @@ object LegalPositionValidator {
     private fun buildSnapshot(board: Board, normalizedFen: String): BoardSnapshot {
         val fields = normalizedFen.split(" ")
         val matrix = List(8) { row ->
+            val rowBase = row * 8
             List(8) { col ->
-                val sqName = BoardSnapshot.squareName(row, col).uppercase()
-                val piece = board.getPiece(Square.fromValue(sqName))
-                mapPiece(piece)
+                mapPiece(board.getPiece(CANONICAL_SQUARES[rowBase + col]))
             }
         }
         val sideToMove = if (board.sideToMove == Side.WHITE) PlayerSide.WHITE else PlayerSide.BLACK

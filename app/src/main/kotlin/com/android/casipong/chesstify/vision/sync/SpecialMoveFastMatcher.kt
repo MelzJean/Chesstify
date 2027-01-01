@@ -1,6 +1,8 @@
 package com.android.casipong.chesstify.vision.sync
 
 import com.android.casipong.chesstify.core.chess.LegalPositionValidator
+import com.android.casipong.chesstify.core.model.ChessPiece
+import com.android.casipong.chesstify.core.model.PieceKind
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Side
@@ -145,11 +147,16 @@ internal object SpecialMoveFastMatcher {
      */
     fun isCastlingTransition(
         trackedBoard: Board,
-        detectedColorSig: String
+        detectedColorSig: String,
+        detectedMatrix: List<List<ChessPiece?>> = emptyList()
     ): Boolean {
         if (detectedColorSig.length != 64) return false
+        // Castling out of check is illegal in chess; never block king check-escapes (e.g. Kf1/Kd1).
+        if (trackedBoard.isKingAttacked) return false
+
         val trackedSig = SyncSignatureUtils.buildBoardColorSignature(trackedBoard)
         val side = trackedBoard.sideToMove
+        val enemySide = side.flip()
         val movingChar = if (side == Side.WHITE) 'W' else 'B'
         val oppChar = if (side == Side.WHITE) 'B' else 'W'
 
@@ -164,14 +171,32 @@ internal object SpecialMoveFastMatcher {
             ) {
                 continue
             }
+            // Castling through or into an attacked square is illegal; do not block ordinary moves.
+            if (trackedBoard.squareAttackedBy(spec.rookTo, enemySide) != 0L ||
+                trackedBoard.squareAttackedBy(spec.kingTo, enemySide) != 0L
+            ) {
+                continue
+            }
 
             val kingVacated = detectedColorSig[spec.kingFromIdx] == '.'
             val rookVacated = detectedColorSig[spec.rookFromIdx] == '.'
             if (!kingVacated && !rookVacated) continue
+            // If both vacated simultaneously, matchCastlingMove handles it directly.
+            if (kingVacated && rookVacated) continue
             if (detectedColorSig[spec.kingToIdx] == oppChar ||
                 detectedColorSig[spec.rookToIdx] == oppChar
             ) {
                 continue
+            }
+
+            // When 12-class piece identities are available (YOLO / PieceClassifier), a King settled
+            // on f1/d1 while the Rook remains on h1/a1 is an explicit Kf1/Kd1 move, not castling.
+            if (detectedMatrix.size == 8 && kingVacated && !rookVacated) {
+                val rToPiece = detectedMatrix[spec.rookToIdx / 8].getOrNull(spec.rookToIdx % 8)
+                val rFromPiece = detectedMatrix[spec.rookFromIdx / 8].getOrNull(spec.rookFromIdx % 8)
+                if (rToPiece?.kind == PieceKind.KING && rFromPiece?.kind == PieceKind.ROOK) {
+                    continue
+                }
             }
 
             // Rook landing beside an unmoved king, or king/rook moving through the castling lane.
@@ -185,16 +210,17 @@ internal object SpecialMoveFastMatcher {
                 )
             if (!rookBesideKing && !corridorOccupied) continue
 
-            val allowed = HashSet<Int>(5).apply {
-                add(spec.kingFromIdx)
-                add(spec.rookFromIdx)
-                add(spec.kingToIdx)
-                add(spec.rookToIdx)
-                spec.passThroughEmptyIdx?.let(::add)
-            }
             var unexpected = 0
             for (i in 0 until 64) {
-                if (i !in allowed && trackedSig[i] != detectedColorSig[i]) unexpected++
+                val inLane = i == spec.kingFromIdx ||
+                    i == spec.rookFromIdx ||
+                    i == spec.kingToIdx ||
+                    i == spec.rookToIdx ||
+                    i == spec.passThroughEmptyIdx
+                if (!inLane && trackedSig[i] != detectedColorSig[i]) {
+                    unexpected++
+                    break
+                }
             }
             if (unexpected == 0) return true
         }

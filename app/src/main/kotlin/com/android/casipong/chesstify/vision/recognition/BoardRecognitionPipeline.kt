@@ -21,6 +21,7 @@ import com.android.casipong.chesstify.vision.capture.ScreenFrameGrabber
 import com.android.casipong.chesstify.vision.sync.FastOccupancyOutcome
 import com.android.casipong.chesstify.vision.sync.LiveGameSyncManager
 import com.android.casipong.chesstify.vision.sync.OpeningReachabilitySolver
+import com.android.casipong.chesstify.vision.sync.SyncSignatureUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -354,7 +355,8 @@ class BoardRecognitionPipeline(
                     highlightMask = fast.highlightMask,
                     timestampMs = frame.timestampMs,
                     elapsedRealtimeMs = startMs,
-                    detectedMatrix = promotionMatrix
+                    detectedMatrix = promotionMatrix,
+                    changedSquaresMask = fast.changedSquaresMask
                 )
                 val elapsed = SystemClock.elapsedRealtime() - startMs
                 if (fastSync.didAdvanceBoard) {
@@ -371,16 +373,21 @@ class BoardRecognitionPipeline(
                 when (fastSync.outcome) {
                     FastOccupancyOutcome.MATCHED_OR_STATIC -> {
                         cancelFallbackRecheck()
-                        if (fastSync.didAdvanceBoard) {
+                        val trackedSigNow = syncManager.currentTrackedColorSignature
+                        if (fastSync.didAdvanceBoard ||
+                            (fastOccupancyExtractor.hasDirtyReferenceSquares &&
+                                fast.colorSignature == trackedSigNow)
+                        ) {
                             val updatedOrientation = EngineSessionHolder.sessionState.value.orientation
                             fastOccupancyExtractor.captureReference(
                                 rgbaBytes = frame.rgbaBytes,
                                 frameWidth = frame.width,
                                 frameHeight = frame.height,
                                 boardRect = activeBoardRect,
-                                canonicalColorSignature = syncManager.currentTrackedColorSignature,
+                                canonicalColorSignature = trackedSigNow,
                                 bottomOrientation = updatedOrientation,
-                                overlayMask = overlayMask
+                                overlayMask = overlayMask,
+                                detectedColorSignature = fast.colorSignature
                             )
                         }
                         val canonical = fastSync.canonicalSnapshot
@@ -744,14 +751,21 @@ class BoardRecognitionPipeline(
         }
         frameGrabber.setSynced(syncManager.isSynced)
         if (syncManager.isSynced && isSessionLocked) {
+            val resolvedOrientation = EngineSessionHolder.sessionState.value.orientation
+            val detectedBoardForRef = if (resolvedOrientation == bottomSide) {
+                canonicalBoard
+            } else {
+                orientationDetector.toCanonicalBoard(screenGrid, resolvedOrientation)
+            }
             fastOccupancyExtractor.captureReference(
                 rgbaBytes = frame.rgbaBytes,
                 frameWidth = frame.width,
                 frameHeight = frame.height,
                 boardRect = boardRect,
                 canonicalColorSignature = syncManager.currentTrackedColorSignature,
-                bottomOrientation = EngineSessionHolder.sessionState.value.orientation,
-                overlayMask = overlayMask
+                bottomOrientation = resolvedOrientation,
+                overlayMask = overlayMask,
+                detectedColorSignature = SyncSignatureUtils.buildColorSignature(detectedBoardForRef)
             )
         }
 

@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -59,6 +60,9 @@ void closeFdSafely(int& fd) {
 }
 
 void runStockfishLoop() {
+    // Yield gently (+5) to UI RenderThread, touch input, and vision recognition while staying
+    // inside Android's foreground cpuset (< 10) for full big-core NNUE throughput.
+    setpriority(PRIO_PROCESS, 0, 5);
     __android_log_print(ANDROID_LOG_INFO, kLogTag, "Stockfish UCI thread started");
 
     std::ios::sync_with_stdio(true);

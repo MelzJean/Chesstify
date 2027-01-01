@@ -18,7 +18,8 @@ internal data class FastOccupancyResult(
     val colorSignature: String,
     val highlightMask: String,
     val confidence: Float,
-    val occupiedCount: Int
+    val occupiedCount: Int,
+    val changedSquaresMask: Long = 0L
 )
 
 internal class FastBoardOccupancyExtractor {
@@ -28,6 +29,8 @@ internal class FastBoardOccupancyExtractor {
     private val curPatchMasked = BooleanArray(PATCH_SAMPLES)
 
     private var hasReference = false
+    var hasDirtyReferenceSquares: Boolean = false
+        private set
     private var refBoardLeft = -1
     private var refBoardTop = -1
     private var refBoardRight = -1
@@ -51,9 +54,11 @@ internal class FastBoardOccupancyExtractor {
 
     private val screenSideGrid = Array(8) { arrayOfNulls<PlayerSide>(8) }
     private val screenHighlights = Array(8) { BooleanArray(8) }
+    private val screenChangedFromRef = Array(8) { BooleanArray(8) }
 
     fun clearReference() {
         hasReference = false
+        hasDirtyReferenceSquares = false
     }
 
     fun captureReference(
@@ -63,7 +68,8 @@ internal class FastBoardOccupancyExtractor {
         boardRect: Rect,
         canonicalColorSignature: String,
         bottomOrientation: PlayerSide,
-        overlayMask: Rect? = null
+        overlayMask: Rect? = null,
+        detectedColorSignature: String? = null
     ) {
         if (canonicalColorSignature.length != 64 ||
             frameWidth < 32 ||
@@ -76,15 +82,29 @@ internal class FastBoardOccupancyExtractor {
         val projectedMask = OverlayBoundsTracker.getProjectedFrameMask(frameWidth, frameHeight)
         val cellW = clipped.width() / 8f
         val cellH = clipped.height() / 8f
+        val hasDetectedSig = detectedColorSignature != null && detectedColorSignature.length == 64
+        var anyDirty = false
 
         for (sRow in 0..7) {
             val (innerTop, innerBottom) = cellInnerBounds(clipped.top, cellH, sRow, frameHeight)
             for (sCol in 0..7) {
                 val (innerLeft, innerRight) = cellInnerBounds(clipped.left, cellW, sCol, frameWidth)
                 val sqIdx = sRow * 8 + sCol
-                val masked = OverlayBoundsTracker.cellOverlapRatio(
+                val cRow = if (bottomOrientation == PlayerSide.WHITE) sRow else 7 - sRow
+                val cCol = if (bottomOrientation == PlayerSide.WHITE) sCol else 7 - sCol
+                val cIdx = cRow * 8 + cCol
+
+                val overlapped = OverlayBoundsTracker.cellOverlapRatio(
                     innerLeft, innerTop, innerRight, innerBottom, overlayMask
                 ) > MAX_UNMASKED_CELL_OVERLAP
+                // Never record mid-animation / glare-corrupted pixels from a fuzzy-matched square
+                // as trusted reference pixels; keep it dirty until a clean 64/64 frame settles.
+                val fuzzyMismatch = hasDetectedSig &&
+                    detectedColorSignature!![cIdx] != canonicalColorSignature[cIdx]
+                if (fuzzyMismatch && !overlapped) {
+                    anyDirty = true
+                }
+                val masked = overlapped || fuzzyMismatch
                 refSquareMasked[sqIdx] = masked
 
                 if (!masked) {
@@ -110,9 +130,7 @@ internal class FastBoardOccupancyExtractor {
                     )
                 }
 
-                val cRow = if (bottomOrientation == PlayerSide.WHITE) sRow else 7 - sRow
-                val cCol = if (bottomOrientation == PlayerSide.WHITE) sCol else 7 - sCol
-                refScreenSides[sqIdx] = when (canonicalColorSignature[cRow * 8 + cCol]) {
+                refScreenSides[sqIdx] = when (canonicalColorSignature[cIdx]) {
                     'W' -> PlayerSide.WHITE
                     'B' -> PlayerSide.BLACK
                     else -> null
@@ -125,6 +143,7 @@ internal class FastBoardOccupancyExtractor {
         refBoardRight = clipped.right
         refBoardBottom = clipped.bottom
         hasReference = true
+        hasDirtyReferenceSquares = anyDirty
     }
 
     fun extract(
@@ -197,11 +216,12 @@ internal class FastBoardOccupancyExtractor {
                 val baseR = if (isEven) baseEvenR else baseOddR
                 val baseG = if (isEven) baseEvenG else baseOddG
                 val baseB = if (isEven) baseEvenB else baseOddB
-                val isHighlighted = !curOverlapped[sqIdx] && max(
-                    abs(bgR - baseR),
-                    max(abs(bgG - baseG), abs(bgB - baseB))
-                ) >= PARITY_HIGHLIGHT_CHANNEL_DELTA
+                val maxChDiff = max(abs(bgR - baseR), max(abs(bgG - baseG), abs(bgB - baseB)))
+                val sumChDiff = abs(bgR - baseR) + abs(bgG - baseG) + abs(bgB - baseB)
+                val isHighlighted = !curOverlapped[sqIdx] &&
+                    (maxChDiff >= PARITY_HIGHLIGHT_CHANNEL_DELTA || sumChDiff >= PARITY_HIGHLIGHT_L1_DELTA)
 
+                var changedFromRef = false
                 val classification = when {
                     curOverlapped[sqIdx] && canUseRef -> FastCellClassification(
                         side = refScreenSides[sqIdx],
@@ -225,23 +245,27 @@ internal class FastBoardOccupancyExtractor {
                         highlighted = isHighlighted,
                         confident = true
                     )
-                    else -> cellClassifier.classifyCellFullRes(
-                        rgbaBytes = rgbaBytes,
-                        frameWidth = frameWidth,
-                        left = innerLeft,
-                        top = innerTop,
-                        right = innerRight,
-                        bottom = innerBottom,
-                        bgR = bgR,
-                        bgG = bgG,
-                        bgB = bgB,
-                        isHighlighted = isHighlighted,
-                        projectedMask = projectedMask
-                    )
+                    else -> {
+                        changedFromRef = canUseRef && !refSquareMasked[sqIdx]
+                        cellClassifier.classifyCellFullRes(
+                            rgbaBytes = rgbaBytes,
+                            frameWidth = frameWidth,
+                            left = innerLeft,
+                            top = innerTop,
+                            right = innerRight,
+                            bottom = innerBottom,
+                            bgR = bgR,
+                            bgG = bgG,
+                            bgB = bgB,
+                            isHighlighted = isHighlighted,
+                            projectedMask = projectedMask
+                        )
+                    }
                 }
 
                 screenSideGrid[row][col] = classification.side
                 screenHighlights[row][col] = classification.highlighted
+                screenChangedFromRef[row][col] = changedFromRef
                 if (classification.side != null) occupiedCount++
                 if (classification.confident) confidentSquares++
             }
@@ -249,6 +273,7 @@ internal class FastBoardOccupancyExtractor {
 
         val sigBuilder = StringBuilder(64)
         val highlightBuilder = StringBuilder(64)
+        var changedMask = 0L
         for (cRow in 0..7) {
             for (cCol in 0..7) {
                 val srcRow = if (bottomOrientation == PlayerSide.WHITE) cRow else 7 - cRow
@@ -261,6 +286,9 @@ internal class FastBoardOccupancyExtractor {
                     }
                 )
                 highlightBuilder.append(if (screenHighlights[srcRow][srcCol]) 'H' else '.')
+                if (screenChangedFromRef[srcRow][srcCol]) {
+                    changedMask = changedMask or (1L shl (cRow * 8 + cCol))
+                }
             }
         }
 
@@ -268,7 +296,8 @@ internal class FastBoardOccupancyExtractor {
             colorSignature = sigBuilder.toString(),
             highlightMask = highlightBuilder.toString(),
             confidence = (confidentSquares / 64f).coerceIn(0f, 1f),
-            occupiedCount = occupiedCount
+            occupiedCount = occupiedCount,
+            changedSquaresMask = changedMask
         )
     }
 
@@ -327,12 +356,6 @@ internal class FastBoardOccupancyExtractor {
             val rr = refPatchRgb[rOff]
             val rg = refPatchRgb[rOff + 1]
             val rb = refPatchRgb[rOff + 2]
-
-            if (SquarePixelSampling.isOverlayIndicatorTint(curR, curG, curB) ||
-                SquarePixelSampling.isOverlayIndicatorTint(rr, rg, rb)
-            ) {
-                continue
-            }
 
             activeSamples++
             val rawDiff = max(abs(curR - rr), max(abs(curG - rg), abs(curB - rb)))
@@ -410,6 +433,7 @@ internal class FastBoardOccupancyExtractor {
         private const val PATCH_SAMPLES = PATCH_GRID * PATCH_GRID
         private const val REF_SAMPLE_DIFF_TRIGGER = 18
         private const val MAX_UNMASKED_CELL_OVERLAP = 0.08f
-        private const val PARITY_HIGHLIGHT_CHANNEL_DELTA = 22
+        private const val PARITY_HIGHLIGHT_CHANNEL_DELTA = 18
+        private const val PARITY_HIGHLIGHT_L1_DELTA = 36
     }
 }

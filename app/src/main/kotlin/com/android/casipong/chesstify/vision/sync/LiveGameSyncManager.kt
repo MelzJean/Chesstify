@@ -94,7 +94,8 @@ class LiveGameSyncManager(
         highlightMask: String,
         timestampMs: Long,
         elapsedRealtimeMs: Long,
-        detectedMatrix: List<List<ChessPiece?>> = emptyList()
+        detectedMatrix: List<List<ChessPiece?>> = emptyList(),
+        changedSquaresMask: Long = 0L
     ): FastSyncResult {
         if (!hasSyncedBoard) {
             return FastSyncResult(FastOccupancyOutcome.NEEDS_YOLO_FALLBACK, null)
@@ -167,20 +168,24 @@ class LiveGameSyncManager(
             )
         }
 
-        // Intermediate castling frames show a rook beside the king before it settles; never let
-        // the single-move matcher turn that artifact into a bogus h1f1 / e1f1 move.
-        if (SpecialMoveFastMatcher.isCastlingTransition(trackedBoard, detectedColorSig)) {
+        // Intermediate castling frames briefly (<180ms) show a rook beside the king before the
+        // second piece vacates; once settled past CASTLING_TRANSITION_MAX_HOLD_MS, fall through so
+        // ordinary single-piece moves (Rf1/Rd1/Kf1/Kd1) are applied immediately without deadlock.
+        if (SpecialMoveFastMatcher.isCastlingTransition(trackedBoard, detectedColorSig, detectedMatrix)) {
             if (fastPathFirstMismatchElapsedMs == 0L) {
                 fastPathFirstMismatchElapsedMs = elapsedRealtimeMs
             }
-            lastMismatchScore = SyncSignatureUtils.countSignatureMatches(
-                trackedColorSignature,
-                detectedColorSig
-            )
-            return FastSyncResult(
-                outcome = FastOccupancyOutcome.PENDING_MISMATCH,
-                canonicalSnapshot = EngineSessionHolder.sessionState.value.snapshot
-            )
+            val castlingHoldElapsed = elapsedRealtimeMs - fastPathFirstMismatchElapsedMs
+            if (castlingHoldElapsed < CASTLING_TRANSITION_MAX_HOLD_MS) {
+                lastMismatchScore = SyncSignatureUtils.countSignatureMatches(
+                    trackedColorSignature,
+                    detectedColorSig
+                )
+                return FastSyncResult(
+                    outcome = FastOccupancyOutcome.PENDING_MISMATCH,
+                    canonicalSnapshot = EngineSessionHolder.sessionState.value.snapshot
+                )
+            }
         }
 
         // Same-origin slide continuation check (e.g. f1e2 mid-slide -> f1d3 settled).
@@ -213,7 +218,8 @@ class LiveGameSyncManager(
                 currentHighlightMask = highlightMask,
                 elapsedRealtimeMs = elapsedRealtimeMs,
                 highlightShiftForced = highlightsShifted,
-                calibrateClassifier = false
+                calibrateClassifier = false,
+                changedSquaresMask = changedSquaresMask
             )
         ) {
             return FastSyncResult(
@@ -315,8 +321,8 @@ class LiveGameSyncManager(
         }
 
         // Castling moves two pieces at once and often passes through a transient "rook beside
-        // the king" frame. Handle the settled position immediately and ignore intermediate frames
-        // instead of waiting for generic stability or letting a single-piece matcher fire.
+        // the king" frame. Handle the settled position immediately and ignore brief (<180ms)
+        // intermediate frames without ever blocking genuine Rf1/Rd1/Kf1/Kd1 moves.
         if (hasSyncedBoard) {
             if (tryApplyCastlingFastPath(
                     detectedColorSig = detectedColorSignature,
@@ -330,7 +336,19 @@ class LiveGameSyncManager(
                 unmatchedStableFrames = 0
                 return
             }
-            if (SpecialMoveFastMatcher.isCastlingTransition(trackedBoard, detectedColorSignature)) {
+            val withinCastlingHoldWindow = !forceRecoverOnMismatch &&
+                (fastPathFirstMismatchElapsedMs == 0L ||
+                    (nowElapsed - fastPathFirstMismatchElapsedMs) < CASTLING_TRANSITION_MAX_HOLD_MS)
+            if (withinCastlingHoldWindow &&
+                SpecialMoveFastMatcher.isCastlingTransition(
+                    trackedBoard = trackedBoard,
+                    detectedColorSig = detectedColorSignature,
+                    detectedMatrix = snapshot.board
+                )
+            ) {
+                if (fastPathFirstMismatchElapsedMs == 0L) {
+                    fastPathFirstMismatchElapsedMs = nowElapsed
+                }
                 candidateSignature = null
                 consecutiveMatches = 0
                 unmatchedStableFrames = 0
@@ -762,7 +780,8 @@ class LiveGameSyncManager(
         currentHighlightMask: String = "",
         elapsedRealtimeMs: Long = SystemClock.elapsedRealtime(),
         highlightShiftForced: Boolean = false,
-        calibrateClassifier: Boolean = true
+        calibrateClassifier: Boolean = true,
+        changedSquaresMask: Long = 0L
     ): Boolean {
         val parentFen = trackedBoard.fen
         val chosenMove = SyncSignatureUtils.findBestLegalMoveByOccupancy(
@@ -773,7 +792,8 @@ class LiveGameSyncManager(
             minFuzzyMargin = MIN_FUZZY_MARGIN_SQUARES,
             previousHighlightMask = previousHighlightMask,
             currentHighlightMask = currentHighlightMask,
-            highlightShiftForced = highlightShiftForced
+            highlightShiftForced = highlightShiftForced,
+            changedSquaresMask = changedSquaresMask
         ) ?: return false
 
         trackedBoard.doMove(chosenMove)
@@ -960,8 +980,9 @@ class LiveGameSyncManager(
         private const val MIN_FUZZY_MATCH_SQUARES = 61
         private const val MIN_HIGHLIGHT_FUZZY_SQUARES = 60
         private const val MIN_FUZZY_MARGIN_SQUARES = 2
-        private const val FAST_PATH_MISMATCH_YOLO_FALLBACK_MS = 180L
-        private const val SINGLE_SQUARE_DRAG_FALLBACK_MS = 420L
+        private const val CASTLING_TRANSITION_MAX_HOLD_MS = 180L
+        private const val FAST_PATH_MISMATCH_YOLO_FALLBACK_MS = 140L
+        private const val SINGLE_SQUARE_DRAG_FALLBACK_MS = 260L
         private const val PROMOTION_PICKER_MODAL_WAIT_MS = 2_400L
         private const val SLIDE_AMEND_WINDOW_MS = 450L
         private const val FAILED_SYNC_RETRY_COOLDOWN_MS = 900L

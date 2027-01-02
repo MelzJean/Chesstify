@@ -18,10 +18,14 @@ internal class YoloScanGate {
     @Volatile
     private var consecutiveUnsyncedMisses = 0
 
+    @Volatile
+    private var consecutiveSyncedNoAdvance = 0
+
     fun reset() {
         lastYoloFinishedAtMs = 0L
         lastYoloAdvancedBoard = false
         consecutiveUnsyncedMisses = 0
+        consecutiveSyncedNoAdvance = 0
     }
 
     fun shouldRunYolo(
@@ -36,6 +40,15 @@ internal class YoloScanGate {
         if (forceImmediateSync) return true
 
         val elapsedSinceLast = nowMs - lastYoloFinishedAtMs
+        if (isSynced && consecutiveSyncedNoAdvance > 0) {
+            val backoff = when (consecutiveSyncedNoAdvance) {
+                1 -> SYNCED_COOLDOWN_AFTER_MISS_MS
+                2 -> SYNCED_NO_ADVANCE_BACKOFF_2_MS
+                else -> SYNCED_NO_ADVANCE_BACKOFF_MAX_MS
+            }
+            return elapsedSinceLast >= backoff
+        }
+
         if (urgentRecovery) {
             return elapsedSinceLast >= URGENT_RECOVERY_MIN_COOLDOWN_MS
         }
@@ -86,10 +99,20 @@ internal class YoloScanGate {
     ) {
         lastYoloFinishedAtMs = finishedAtMs
         lastYoloAdvancedBoard = advancedBoard
-        if (yoloSucceeded || isSyncedNow) {
+        if (isSyncedNow) {
             consecutiveUnsyncedMisses = 0
+            consecutiveSyncedNoAdvance = if (advancedBoard) {
+                0
+            } else {
+                (consecutiveSyncedNoAdvance + 1).coerceAtMost(5)
+            }
         } else {
-            consecutiveUnsyncedMisses = (consecutiveUnsyncedMisses + 1).coerceAtMost(10)
+            consecutiveSyncedNoAdvance = 0
+            consecutiveUnsyncedMisses = if (yoloSucceeded) {
+                0
+            } else {
+                (consecutiveUnsyncedMisses + 1).coerceAtMost(10)
+            }
         }
     }
 
@@ -97,6 +120,8 @@ internal class YoloScanGate {
         private const val URGENT_RECOVERY_MIN_COOLDOWN_MS = 40L
         private const val SYNCED_COOLDOWN_AFTER_APPLY_MS = 120L
         private const val SYNCED_COOLDOWN_AFTER_MISS_MS = 350L
+        private const val SYNCED_NO_ADVANCE_BACKOFF_2_MS = 750L
+        private const val SYNCED_NO_ADVANCE_BACKOFF_MAX_MS = 1_500L
         private const val CHECKERBOARD_PRESENT_RETRY_MS = 650L
         private const val UNSYNCED_MISS_1_BACKOFF_MS = 1_800L
         private const val UNSYNCED_MISS_2_BACKOFF_MS = 3_600L

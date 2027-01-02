@@ -29,6 +29,17 @@ class ChesstifyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         PerfLog.initialize(this)
+        val previousCrashHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                PerfLog.d(
+                    "ChesstifyPerf",
+                    "crash thread=${thread.name} err=${throwable::class.java.simpleName}: ${throwable.message}"
+                )
+                PerfLog.flushNow()
+            }
+            previousCrashHandler?.uncaughtException(thread, throwable)
+        }
         EngineSessionHolder.warmUpEngineOnly()
         val prefs = AssistantPreferences(this@ChesstifyApp)
         appScope.launch(Dispatchers.IO) {
@@ -92,6 +103,11 @@ class ChesstifyApp : Application() {
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
         })
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        PerfLog.d("ChesstifyPerf", "trimMemory level=$level")
     }
 
     companion object {

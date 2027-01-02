@@ -881,10 +881,11 @@ class LiveGameSyncManager(
             return false
         }
 
-        // Prevent mid-game / endgame resyncs from attempting 180-degree flips when roaming Kings
-        // cross into the opponent's half, while still allowing flips on cold start or new games.
+        // Prevent mid-game / endgame resyncs and already-verified opening camps from attempting
+        // 180-degree flips.
         val allowFlip = !EngineSessionHolder.isManualOrientationLocked &&
-            (!hasSyncedBoard || isOpeningReset)
+            !hasSyncedBoard &&
+            !isOpeningReset
         val resolved = NonSequentialSyncHelper.resolveBoard(
             boardMatrix = boardMatrix,
             bottomOrientation = bottomOrientation,
